@@ -20039,7 +20039,6 @@ async function sendAiWithOptions({ ignoreContextWarning = false, retry = null } 
     requestHolder.snapshot = aiRequestManager.bind(requestHolder.snapshot, { userMessageId: retry.userMessageId });
   }
   setAiChatTabStatus(tab, "streaming");
-  syncAiRequestControls();
   scrollAiFeedToBottom(tab.feed, { force: true });
   if (!retry) {
     const optimisticContent = selectedTaskType === "roleplay"
@@ -20068,6 +20067,7 @@ async function sendAiWithOptions({ ignoreContextWarning = false, retry = null } 
     }
     requestHolder.pendingAssistantMessage = appendAiPendingRequestMessage(tab);
   }
+  syncAiRequestControls();
   let shouldFlushQueuedPrompt = false;
   try {
     try {
