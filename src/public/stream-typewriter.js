@@ -3,6 +3,7 @@ const FINISHING_CHARACTERS_PER_FRAME = 2;
 const FINISHING_ACCELERATION = 0.9;
 const MAX_STREAMING_CHARACTERS_PER_FRAME = 12;
 const MAX_FINISHING_CHARACTERS_PER_FRAME = 24;
+const CATCH_UP_FRAMES = 6;
 const STREAMING_FRAME_RATE = 60;
 const DEFAULT_STREAMING_CHARACTERS_PER_SECOND = STREAMING_CHARACTERS_PER_FRAME * STREAMING_FRAME_RATE;
 const MIN_STREAMING_CHARACTERS_PER_SECOND = DEFAULT_STREAMING_CHARACTERS_PER_SECOND;
@@ -76,6 +77,7 @@ export function createStreamTypewriter({
   reducedMotion = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true,
   speedController = null,
   shouldAnimate = () => true,
+  shouldWait = () => false,
   visibilitySource = typeof document === "undefined" ? null : document
 }) {
   if (typeof onRender !== "function") throw new TypeError("onRender must be a function");
@@ -95,6 +97,7 @@ export function createStreamTypewriter({
   const idleResolvers = [];
   let scheduledFrame = null;
   let finishing = false;
+  let acceleratedBatchSize = 0;
   let listeningForVisibility = false;
 
   const snapshot = () => visibleText;
@@ -103,6 +106,7 @@ export function createStreamTypewriter({
   };
   const resolveIdle = () => {
     if (pendingCount() || scheduledFrame !== null) return;
+    acceleratedBatchSize = 0;
     if (listeningForVisibility) {
       visibilitySource.removeEventListener("visibilitychange", visibilityChanged);
       listeningForVisibility = false;
@@ -128,7 +132,12 @@ export function createStreamTypewriter({
     }
     scheduledFrame = scheduleFrame(() => {
       scheduledFrame = null;
-      const batchSize = reducedMotion || !shouldAnimate()
+      const animate = shouldAnimate();
+      if (animate && shouldWait()) {
+        schedule();
+        return;
+      }
+      const batchSize = reducedMotion || !animate
         ? pendingCount()
         : streamTypewriterBatchSize(
           pendingCount(),
@@ -136,7 +145,7 @@ export function createStreamTypewriter({
           speedController?.charactersPerSecond?.()
         );
       const catchUp = pendingCount() > 4096 ? Math.min(2048, Math.ceil(pendingCount() / 8)) : batchSize;
-      takePending(Math.max(batchSize, catchUp));
+      takePending(Math.min(pendingCount(), Math.max(batchSize, catchUp, acceleratedBatchSize)));
       render();
       if (pendingCount()) schedule();
       else resolveIdle();
@@ -144,6 +153,11 @@ export function createStreamTypewriter({
   };
 
   const typewriter = {
+    accelerate() {
+      if (!pendingCount()) return;
+      // 只加速当前积压。同一轮后续片段不能把已经提升的速度降回来。
+      acceleratedBatchSize = Math.max(acceleratedBatchSize, MAX_FINISHING_CHARACTERS_PER_FRAME, Math.ceil(pendingCount() / CATCH_UP_FRAMES));
+    },
     append(value) {
       const characters = Array.from(String(value ?? ""));
       if (!characters.length) return;

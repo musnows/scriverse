@@ -27,7 +27,7 @@ describe("AI 工具调用记录界面", () => {
     expect(application).toContain('if (name === "propose_write_plan")');
     expect(application).not.toContain('if (name === "propose_write_plan" || name === "ask_user_question")');
     expect(application).toContain('ask_user_question: "向作者提问"');
-    expect(application).toContain("function renderAiProcessSteps(message, steps, completed, durationMs = null, visibleContents = null)");
+    expect(application).toContain("function renderAiProcessSteps(message, steps, completed, durationMs = null, visibleContents = null, pendingThinking = null)");
     expect(application).toContain("const cached = aiProcessRenderStates.get(message);");
     expect(application).toContain("section.dataset.aiProcessStepId");
     expect(application).toContain("updateAiMarkdown(body, content)");
@@ -50,9 +50,13 @@ describe("AI 工具调用记录界面", () => {
     expect(application).toContain("if (!aiFeedAutoScrollStates.get(feed)) return;");
     expect(application).toContain("window.cancelAnimationFrame(currentFrame);");
     expect(application).toContain("const processStepTypewriters = new Map();");
-    expect(application).toContain("processStepTypewriter(targetStep).append(step.content)");
-    expect(application).toContain('/stream-typewriter.js?v=20260912-stream-render-v2');
-    expect(page).toContain("feature=ai-background-stream-v1");
+    expect(application).toContain("const thinking = processStepTypewriter(targetStep);");
+    expect(application).toContain("thinking.append(step.content);");
+    expect(application).toContain("shouldWait: () => pendingThinking.size > 0");
+    expect(application).toContain("for (const step of pendingThinking) processStepTypewriters.get(step).accelerate();");
+    expect(application).toContain("if (streamedPendingText) thinking.accelerate();");
+    expect(application).toContain('/stream-typewriter.js?v=20261215-thinking-catch-up-v1');
+    expect(page).toContain("feature=ai-background-stream-v2");
     expect(application).toContain('step.type === "intermediate" && typeof step.content === "string"');
     expect(application).toContain("typewriter.replace(streamedText)");
     expect(application).toContain('step.type === "thinking") {');
@@ -74,8 +78,10 @@ describe("AI 工具调用记录界面", () => {
     expect(application).toContain("scrollAiFeedToBottom(tab.feed, { force: true });");
     expect(application).toContain("window.requestAnimationFrame(() =>");
     expect(application.match(/scrollAiFeedToBottom\(feed\);/gu)?.length).toBeGreaterThanOrEqual(7);
-    expect(page).toContain("feature=ai-feed-scroll-follow-v3");
-    expect(application).toContain('from "/ai-feed-scroll.js?v=20261013-manual-scroll-intent-v1"');
+    expect(page).toContain("feature=ai-feed-scroll-follow-v5");
+    expect(application).toContain("updateAiMarkdown(body, text, () => finishAiStreamLayout(feed, target, body, steps, durationMs))");
+    expect(application).toContain('from "/ai-feed-scroll.js?v=20261215-scroll-clamp-v1"');
+    expect(application).toContain("maxScrollTop: feed.scrollHeight - feed.clientHeight");
     expect(application).toContain('return "历史记录未保存"');
     expect(application).toContain('new Intl.DateTimeFormat("zh-CN"');
     expect(application).toContain('formatAiToolCallResult(toolCall?.result)');

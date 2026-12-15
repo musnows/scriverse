@@ -14,15 +14,18 @@ describe("AI 消息即时发送界面", () => {
     );
     const optimisticIndex = sendSource.indexOf('requestHolder.optimisticUserMessage = appendMessage(\n      "user"');
     const clearIndex = sendSource.indexOf("clearAiPromptComposer({ collapseScenePanel: Boolean(sceneDirection) })");
+    const controlsIndex = sendSource.indexOf("syncAiRequestControls()");
     const pendingIndex = sendSource.indexOf("requestHolder.pendingAssistantMessage = appendAiPendingRequestMessage(tab)");
     const modelLoadIndex = sendSource.indexOf("await ensureAiModelsLoaded()");
 
     expect(optimisticIndex).toBeGreaterThan(-1);
     expect(clearIndex).toBeGreaterThan(optimisticIndex);
+    expect(controlsIndex).toBeGreaterThan(clearIndex);
+    expect(controlsIndex).toBeLessThan(modelLoadIndex);
     expect(pendingIndex).toBeGreaterThan(clearIndex);
     expect(modelLoadIndex).toBeGreaterThan(pendingIndex);
     expect(application).toContain('message.innerHTML = \'<div class="message-body" data-testid="ai-stream-content" aria-live="polite" aria-busy="true"></div><div class="message-meta">正在请求……</div>\'');
-    expect(page).toContain("feature=ai-optimistic-send-v1");
+    expect(page).toContain("feature=ai-optimistic-send-v2");
   });
 
   it("用服务端确认消息替换临时气泡并在失败时显示错误卡片", async () => {

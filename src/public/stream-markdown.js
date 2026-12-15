@@ -59,6 +59,7 @@ export function createStreamingMarkdownRenderer(host, {
   let tail = [];
   let requestedValue = null;
   let appliedValue = null;
+  let onSettled = null;
   let work = null;
   let queued = false;
   function* apply(value) {
@@ -89,6 +90,12 @@ export function createStreamingMarkdownRenderer(host, {
       if (work.next().done) { work = null; break; }
       nodes += 1;
     }
+    // 打字机已提交全文时，节点补丁仍可能分散在后续多帧。
+    if (!work && requestedValue === appliedValue && onSettled) {
+      const settled = onSettled;
+      onSettled = null;
+      settled();
+    }
     onRender();
     if (work || requestedValue !== appliedValue) schedule();
   };
@@ -97,11 +104,13 @@ export function createStreamingMarkdownRenderer(host, {
     queued = true;
     enqueue(drain);
   };
-  return (value) => {
+  return (value, settled = null) => {
     const normalized = String(value ?? "");
-    if (normalized === requestedValue) return false;
+    const changed = normalized !== requestedValue;
+    if (!changed && !settled) return false;
     requestedValue = normalized;
+    onSettled = settled;
     schedule();
-    return true;
+    return changed;
   };
 }
