@@ -3,9 +3,9 @@ import { buildRelationshipGraph, createGalaxyRenderer, normalizeGalaxyFrameRate,
 import { formatDateTime, normalizeParagraphSpacing } from "/text-formatting.js?v=20260713-saved-at-seconds";
 import { countProseWords } from "/text-count.js?v=20260906-chapter-word-count-consistency-v1";
 import { renderMarkdown } from "/markdown.js?v=20260912-stream-render-v2";
-import { createStreamingMarkdownRenderer } from "/stream-markdown.js?v=20260912-stream-render-v2";
+import { createStreamingMarkdownRenderer } from "/stream-markdown.js?v=20261215-stream-settle-v1";
 import { createAiRenderScheduler } from "/ai-render-scheduler.js?v=20260912-stream-render-v2";
-import { shouldFollowAiFeedAfterScroll } from "/ai-feed-scroll.js?v=20261013-manual-scroll-intent-v1";
+import { shouldFollowAiFeedAfterScroll } from "/ai-feed-scroll.js?v=20261215-scroll-clamp-v1";
 import { createImWorkspace } from "/im.js?v=20260904-im-judge-outcomes-v106&feature=page-size-20-v1";
 import { findAiMention, listAiMentionOptions, mergeAiReferenceScope } from "/ai-mentions.js?v=20260811-user-message-mentions-v1";
 import { applyAiSkillCommand, findAiSkillCommand, listAiSlashOptions } from "/ai-skill-menu.js?v=20260921-ai-compact-slash-command-v2";
@@ -56,11 +56,11 @@ import {
   queuedPromptSteerContent
 } from "/ai-prompt-queue.js?v=20260919-ai-prompt-queue-v2";
 import { estimateAiMessageTokens, formatAiMessageMeta } from "/ai-message-meta.js?v=20260814-ai-model-lock-v1";
-import { createStreamTypewriter, createStreamTypewriterSpeedController } from "/stream-typewriter.js?v=20260912-stream-render-v2";
+import { createStreamTypewriter, createStreamTypewriterSpeedController } from "/stream-typewriter.js?v=20261215-thinking-catch-up-v1";
 import { assertAiStreamCompleted, readAiEventStream } from "/ai-stream-protocol.js?v=20260812-ai-stream-complete-v1";
 import { buildUsageCalendar, formatCacheHitRate, formatEstimatedCost, formatTokenCount, usageCalendarYears } from "/ai-usage.js?v=20260830-ai-usage-year-v1";
 import { formatAiMessageTime } from "/ai-message-time.js?v=20260801-month-day-time";
-import { attachAiContextCacheHitPercent, formatAiContextPopoverDescription, formatAiContextUsageTooltip, mergeAiContextUsage, normalizeAiContextTokenDistribution, resolveAiContextUsage } from "/ai-context-meter.js?v=20260911-context-cache-hit-v1";
+import { attachAiContextCacheHitPercent, formatAiContextModelIdLine, formatAiContextPopoverDescription, formatAiContextUsageTooltip, mergeAiContextUsage, normalizeAiContextTokenDistribution, resolveAiContextUsage } from "/ai-context-meter.js?v=20261017-context-model-id-v2";
 import { isPhoneClient } from "/phone-client.js?v=20260819-phone-client-v1";
 import { formatAiToolCallResult } from "/ai-tool-call.js?v=20260801-ai-tool-result-chars-v1";
 import {
@@ -4029,7 +4029,7 @@ document.addEventListener("visibilitychange", () => aiStreamRenders.refresh());
 const aiPanelVisibilityObserver = new MutationObserver(() => aiStreamRenders.refresh());
 aiPanelVisibilityObserver.observe($("#app"), { attributes: true, attributeFilter: ["class"] });
 
-function updateAiMarkdown(body, content) {
+function updateAiMarkdown(body, content, onSettled = null) {
   let render = aiMarkdownRenderers.get(body);
   if (!render) {
     const target = { element: body };
@@ -4044,7 +4044,7 @@ function updateAiMarkdown(body, content) {
     });
     aiMarkdownRenderers.set(body, render);
   }
-  return render(content);
+  return render(content, onSettled);
 }
 const AI_FEED_BOTTOM_THRESHOLD_PX = 24;
 let markdownTableMenuTarget = null;
@@ -4102,12 +4102,14 @@ function bindAiFeedAutoScroll(feed) {
     aiFeedScrollFrames.delete(feed);
   };
   const update = () => {
+    if (!feed.clientHeight && aiFeedAutoScrollStates.has(feed)) return;
     const previousScrollTop = aiFeedLastScrollTops.get(feed) ?? feed.scrollTop;
     const scrollTop = feed.scrollTop;
     aiFeedLastScrollTops.set(feed, scrollTop);
     const shouldFollow = shouldFollowAiFeedAfterScroll({
       previousScrollTop,
       scrollTop,
+      maxScrollTop: feed.scrollHeight - feed.clientHeight,
       nearBottom: aiFeedIsNearBottom(feed),
       shouldFollow: aiFeedAutoScrollStates.get(feed)
     });
@@ -4135,8 +4137,10 @@ function scrollAiFeedToBottom(feed = $("#ai-feed"), { force = false } = {}) {
   const currentFrame = aiFeedScrollFrames.get(feed);
   if (currentFrame !== undefined || !aiStreamTargetVisible(feed)) return;
   const nextFrame = window.requestAnimationFrame(() => {
-    feed.scrollTop = feed.scrollHeight;
     aiFeedScrollFrames.delete(feed);
+    if (!aiFeedAutoScrollStates.get(feed) || !aiStreamTargetVisible(feed)) return;
+    feed.scrollTop = feed.scrollHeight;
+    aiFeedLastScrollTops.set(feed, feed.scrollTop);
   });
   aiFeedScrollFrames.set(feed, nextFrame);
 }
@@ -4703,6 +4707,17 @@ function resolveAiProcessDuration(metadata, steps, completedAt) {
   return Math.max(0, completedTime - Math.min(...startedTimes));
 }
 
+function finishAiStreamLayout(feed, message, body, steps, durationMs) {
+  const following = aiFeedAutoScrollStates.get(feed);
+  const bodyTop = following ? null : body.getBoundingClientRect().top;
+  renderAiProcessSteps(message, steps, true, durationMs);
+  // 折叠可能使浏览器自动调低 scrollTop。只补偿浏览器尚未锚定的正文位移。
+  if (bodyTop !== null && bodyTop <= feed.getBoundingClientRect().top) {
+    feed.scrollTop += body.getBoundingClientRect().top - bodyTop;
+  }
+  aiFeedLastScrollTops.set(feed, feed.scrollTop);
+}
+
 function shouldRenderAiProcessStep(step) {
   if (step?.type === "context_compaction") return true;
   if (step?.type === "tool" && step.toolCall) return true;
@@ -4710,7 +4725,7 @@ function shouldRenderAiProcessStep(step) {
   return step.type !== "intermediate" || typeof step.content !== "string" || step.content.trim().length > 0;
 }
 
-function renderAiProcessSteps(message, steps, completed, durationMs = null, visibleContents = null) {
+function renderAiProcessSteps(message, steps, completed, durationMs = null, visibleContents = null, pendingThinking = null) {
   const cached = aiProcessRenderStates.get(message);
   const renderableSteps = (Array.isArray(steps) ? steps : []).filter(shouldRenderAiProcessStep);
   if (!renderableSteps.length) {
@@ -4744,7 +4759,8 @@ function renderAiProcessSteps(message, steps, completed, durationMs = null, visi
       if (details.open && current?.deferred) renderAiProcessSteps(message, current.steps, current.completed, current.durationMs, current.visibleContents);
     });
   }
-  if (completed && !details.open && (!cached || cached.deferred)) {
+  if (completed && !details.open) {
+    if (cached) list.replaceChildren();
     aiProcessRenderStates.set(message, { details, summary, title, status, list, entries, completed, steps, durationMs, visibleContents, deferred: true });
     return;
   }
@@ -4784,7 +4800,12 @@ function renderAiProcessSteps(message, steps, completed, durationMs = null, visi
     const body = previous?.body ?? document.createElement("div");
     body.className = "message-body ai-process-step-body";
     const content = visibleContents?.has(step) ? visibleContents.get(step) : step.content;
-    updateAiMarkdown(body, content);
+    if (pendingThinking?.has(step) && content === step.content) {
+      // 思考全文挂载后才放行正文。排版期间若又收到思考片段，等最新一批。
+      updateAiMarkdown(body, content, () => {
+        if (content === step.content) pendingThinking.delete(step);
+      });
+    } else updateAiMarkdown(body, content);
     if (!previous) section.append(label, body);
     entries.set(key, { node: section, label, body });
     nextNodes.push(section);
@@ -16017,7 +16038,15 @@ function renderAiContextDistribution(usage) {
   const popover = $("#ai-context-popover");
   const host = $("#ai-context-distribution");
   const distribution = normalizeAiContextTokenDistribution(usage);
-  $("#ai-context-popover-description").textContent = formatAiContextPopoverDescription(usage);
+  const description = $("#ai-context-popover-description");
+  description.replaceChildren(document.createTextNode(formatAiContextPopoverDescription(usage)));
+  const modelLine = formatAiContextModelIdLine(usage);
+  if (modelLine) {
+    const line = document.createElement("span");
+    line.className = "ai-context-model-id";
+    line.textContent = modelLine;
+    description.append(line);
+  }
   host.replaceChildren(...distribution.items.map((item) => {
     const row = document.createElement("div");
     row.className = "ai-context-distribution-row";
@@ -20010,7 +20039,6 @@ async function sendAiWithOptions({ ignoreContextWarning = false, retry = null } 
     requestHolder.snapshot = aiRequestManager.bind(requestHolder.snapshot, { userMessageId: retry.userMessageId });
   }
   setAiChatTabStatus(tab, "streaming");
-  syncAiRequestControls();
   scrollAiFeedToBottom(tab.feed, { force: true });
   if (!retry) {
     const optimisticContent = selectedTaskType === "roleplay"
@@ -20039,6 +20067,7 @@ async function sendAiWithOptions({ ignoreContextWarning = false, retry = null } 
     }
     requestHolder.pendingAssistantMessage = appendAiPendingRequestMessage(tab);
   }
+  syncAiRequestControls();
   let shouldFlushQueuedPrompt = false;
   try {
     try {
@@ -20312,15 +20341,18 @@ async function streamChat(requestHolder, body, idempotencyKey, { endpoint = null
     scrollAiFeedToBottom(feed);
     return true;
   };
+  const pendingThinking = new Set();
   const createAssistantTypewriter = () => createStreamTypewriter({
     speedController: streamSpeedController,
     shouldAnimate: () => aiStreamTargetVisible(feed),
+    shouldWait: () => pendingThinking.size > 0 && message.isConnected && aiRequestTargetsCurrentState(requestHolder.snapshot),
     onRender: (text, progress) => {
       if (!aiRequestTargetsCurrentState(requestHolder.snapshot) || !mountAssistantMessage()) return;
+      const target = message;
       aiStreamRenders.enqueue(content, () => {
-        if (!aiRequestTargetsCurrentState(requestHolder.snapshot) && message.classList.contains("is-streaming")) return;
+        if (target !== message || !target.classList.contains("is-streaming") || !aiRequestTargetsCurrentState(requestHolder.snapshot)) return;
         updateAiMarkdown(content, text);
-        if (message.classList.contains("is-streaming")) renderAiStreamingCharacterProgress(meta, progress.visibleCharacters);
+        renderAiStreamingCharacterProgress(meta, progress.visibleCharacters);
         scrollAiFeedToBottom(feed);
       });
     }
@@ -20348,8 +20380,15 @@ async function streamChat(requestHolder, body, idempotencyKey, { endpoint = null
   const renderStreamingProcessSteps = (completed, durationMs = elapsedProcessTime()) => {
     if (!aiRequestTargetsCurrentState(requestHolder.snapshot)) return;
     const target = message;
+    const body = content;
+    const steps = processSteps;
+    const text = streamedText;
     aiStreamRenders.enqueue(target, () => {
-      renderAiProcessSteps(target, processSteps, completed, durationMs, processStepVisibleContents);
+      if (completed) {
+        updateAiMarkdown(body, text, () => finishAiStreamLayout(feed, target, body, steps, durationMs));
+        return;
+      }
+      renderAiProcessSteps(target, steps, false, durationMs, processStepVisibleContents, pendingThinking);
       scrollAiFeedToBottom(feed);
     });
   };
@@ -20402,6 +20441,7 @@ async function streamChat(requestHolder, body, idempotencyKey, { endpoint = null
     processSteps = [];
     processStepTypewriters.clear();
     processStepVisibleContents.clear();
+    pendingThinking.clear();
     message = document.createElement("div");
     message.className = "assistant-message is-streaming";
     message.dataset.testid = "ai-stream-message";
@@ -20521,6 +20561,9 @@ async function streamChat(requestHolder, body, idempotencyKey, { endpoint = null
         const delta = typeof payload.delta === "string" ? payload.delta : "";
         streamedText += delta;
         streamedPendingText += delta;
+        if (delta) {
+          for (const step of pendingThinking) processStepTypewriters.get(step).accelerate();
+        }
         typewriter.append(delta);
       } else if (eventName === "process_step") {
         mountAssistantMessage();
@@ -20537,7 +20580,10 @@ async function streamChat(requestHolder, body, idempotencyKey, { endpoint = null
         else processSteps.push(step);
         const targetStep = existing ?? step;
         if (typeof step.content === "string" && step.content.length > 0 && step.type === "thinking") {
-          processStepTypewriter(targetStep).append(step.content);
+          pendingThinking.add(targetStep);
+          const thinking = processStepTypewriter(targetStep);
+          thinking.append(step.content);
+          if (streamedPendingText) thinking.accelerate();
         }
         renderStreamingProcessSteps(false, elapsedProcessTime());
         meta.textContent = step.type === "thinking"

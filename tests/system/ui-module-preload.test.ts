@@ -23,7 +23,7 @@ describe("工作台模块图预加载", () => {
 
     expect(preloadHrefs).toHaveLength(75);
     expect(preloadHrefs[0]).toContain("/app.js?v=");
-    expect(preloadHrefs).toContain("/ai-feed-scroll.js?v=20261013-manual-scroll-intent-v1");
+    expect(preloadHrefs).toContain("/ai-feed-scroll.js?v=20261215-scroll-clamp-v1");
     expect(preloadHrefs).toContain("/ai-conversation.js?v=20261017-history-render-v1");
     expect(preloadHrefs).toContain("/chapter-directory.js?v=20260921-directory-performance-v1");
     expect(preloadHrefs).toContain("/reading-preview.js?v=20260813-reader-theme-v2");
@@ -37,7 +37,8 @@ describe("工作台模块图预加载", () => {
     expect(preloadHrefs).toContain("/chapter-editor-scroll.js?v=20260916-line-scroll-bind-v1");
     expect(preloadHrefs).toContain("/text-count.js?v=20260906-chapter-word-count-consistency-v1");
     expect(preloadHrefs).toContain("/toast-stack.js?v=20260909-toast-stack-v2");
-    expect(preloadHrefs).toContain("/stream-markdown.js?v=20260912-stream-render-v2");
+    expect(preloadHrefs).toContain("/stream-markdown.js?v=20261215-stream-settle-v1");
+    expect(preloadHrefs).toContain("/stream-typewriter.js?v=20261215-thinking-catch-up-v1");
     expect(preloadHrefs).toContain("/ai-render-scheduler.js?v=20260912-stream-render-v2");
     expect(preloadHrefs).toContain("/im.js?v=20260904-im-judge-outcomes-v106&amp;feature=page-size-20-v1");
     expect(preloadHrefs).toContain("/chapter-dialog-keyboard.js?v=20261007-chapter-create-enter-noop-v1");
