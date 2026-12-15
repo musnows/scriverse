@@ -56,7 +56,7 @@ import {
   queuedPromptSteerContent
 } from "/ai-prompt-queue.js?v=20260919-ai-prompt-queue-v2";
 import { estimateAiMessageTokens, formatAiMessageMeta } from "/ai-message-meta.js?v=20260814-ai-model-lock-v1";
-import { createStreamTypewriter, createStreamTypewriterSpeedController } from "/stream-typewriter.js?v=20260912-stream-render-v2";
+import { createStreamTypewriter, createStreamTypewriterSpeedController } from "/stream-typewriter.js?v=20261215-thinking-catch-up-v1";
 import { assertAiStreamCompleted, readAiEventStream } from "/ai-stream-protocol.js?v=20260812-ai-stream-complete-v1";
 import { buildUsageCalendar, formatCacheHitRate, formatEstimatedCost, formatTokenCount, usageCalendarYears } from "/ai-usage.js?v=20260830-ai-usage-year-v1";
 import { formatAiMessageTime } from "/ai-message-time.js?v=20260801-month-day-time";
@@ -4725,7 +4725,7 @@ function shouldRenderAiProcessStep(step) {
   return step.type !== "intermediate" || typeof step.content !== "string" || step.content.trim().length > 0;
 }
 
-function renderAiProcessSteps(message, steps, completed, durationMs = null, visibleContents = null) {
+function renderAiProcessSteps(message, steps, completed, durationMs = null, visibleContents = null, pendingThinking = null) {
   const cached = aiProcessRenderStates.get(message);
   const renderableSteps = (Array.isArray(steps) ? steps : []).filter(shouldRenderAiProcessStep);
   if (!renderableSteps.length) {
@@ -4800,7 +4800,12 @@ function renderAiProcessSteps(message, steps, completed, durationMs = null, visi
     const body = previous?.body ?? document.createElement("div");
     body.className = "message-body ai-process-step-body";
     const content = visibleContents?.has(step) ? visibleContents.get(step) : step.content;
-    updateAiMarkdown(body, content);
+    if (pendingThinking?.has(step) && content === step.content) {
+      // 思考全文挂载后才放行正文。排版期间若又收到思考片段，等最新一批。
+      updateAiMarkdown(body, content, () => {
+        if (content === step.content) pendingThinking.delete(step);
+      });
+    } else updateAiMarkdown(body, content);
     if (!previous) section.append(label, body);
     entries.set(key, { node: section, label, body });
     nextNodes.push(section);
@@ -20336,9 +20341,11 @@ async function streamChat(requestHolder, body, idempotencyKey, { endpoint = null
     scrollAiFeedToBottom(feed);
     return true;
   };
+  const pendingThinking = new Set();
   const createAssistantTypewriter = () => createStreamTypewriter({
     speedController: streamSpeedController,
     shouldAnimate: () => aiStreamTargetVisible(feed),
+    shouldWait: () => pendingThinking.size > 0 && message.isConnected && aiRequestTargetsCurrentState(requestHolder.snapshot),
     onRender: (text, progress) => {
       if (!aiRequestTargetsCurrentState(requestHolder.snapshot) || !mountAssistantMessage()) return;
       const target = message;
@@ -20381,7 +20388,7 @@ async function streamChat(requestHolder, body, idempotencyKey, { endpoint = null
         updateAiMarkdown(body, text, () => finishAiStreamLayout(feed, target, body, steps, durationMs));
         return;
       }
-      renderAiProcessSteps(target, steps, false, durationMs, processStepVisibleContents);
+      renderAiProcessSteps(target, steps, false, durationMs, processStepVisibleContents, pendingThinking);
       scrollAiFeedToBottom(feed);
     });
   };
@@ -20434,6 +20441,7 @@ async function streamChat(requestHolder, body, idempotencyKey, { endpoint = null
     processSteps = [];
     processStepTypewriters.clear();
     processStepVisibleContents.clear();
+    pendingThinking.clear();
     message = document.createElement("div");
     message.className = "assistant-message is-streaming";
     message.dataset.testid = "ai-stream-message";
@@ -20553,6 +20561,9 @@ async function streamChat(requestHolder, body, idempotencyKey, { endpoint = null
         const delta = typeof payload.delta === "string" ? payload.delta : "";
         streamedText += delta;
         streamedPendingText += delta;
+        if (delta) {
+          for (const step of pendingThinking) processStepTypewriters.get(step).accelerate();
+        }
         typewriter.append(delta);
       } else if (eventName === "process_step") {
         mountAssistantMessage();
@@ -20569,7 +20580,10 @@ async function streamChat(requestHolder, body, idempotencyKey, { endpoint = null
         else processSteps.push(step);
         const targetStep = existing ?? step;
         if (typeof step.content === "string" && step.content.length > 0 && step.type === "thinking") {
-          processStepTypewriter(targetStep).append(step.content);
+          pendingThinking.add(targetStep);
+          const thinking = processStepTypewriter(targetStep);
+          thinking.append(step.content);
+          if (streamedPendingText) thinking.accelerate();
         }
         renderStreamingProcessSteps(false, elapsedProcessTime());
         meta.textContent = step.type === "thinking"

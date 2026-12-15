@@ -244,6 +244,78 @@ describe("流式打字机", () => {
     expect(streamTypewriterBatchSize(5_000, true)).toBe(24);
   });
 
+  it("正文到达后分帧追完积压的思考，连续正文不会重置追赶进度", async () => {
+    const frames = manualFrames();
+    const lengths: number[] = [];
+    const writer = createStreamTypewriter({
+      onRender: (_, progress) => lengths.push(progress.visibleCharacters),
+      scheduleFrame: frames.schedule,
+      cancelFrame: frames.cancel,
+      reducedMotion: false
+    });
+    const thinking = "思𠮷".repeat(600);
+    writer.append(thinking);
+    frames.runNext();
+    expect(lengths).toEqual([12]);
+    for (let index = 0; index < 6; index++) {
+      writer.accelerate();
+      frames.runNext();
+    }
+    expect(lengths[1]).toBeGreaterThan(24);
+    expect(lengths[1]).toBeLessThan(1200);
+    expect(lengths.at(-1)).toBe(1200);
+    expect(frames.runAll()).toBe(0);
+    await expect(writer.finish()).resolves.toBe(thinking);
+    writer.append("新的思考");
+    frames.runNext();
+    expect(lengths.at(-1)).toBe(1201);
+  });
+
+  it("等待思考排版时继续接收正文，排版完成再按原速播放", async () => {
+    const frames = manualFrames();
+    const rendered: string[] = [];
+    let waiting = true;
+    const writer = createStreamTypewriter({
+      onRender: text => rendered.push(text),
+      scheduleFrame: frames.schedule,
+      cancelFrame: frames.cancel,
+      shouldWait: () => waiting,
+      reducedMotion: false
+    });
+    writer.append("首段");
+    frames.runNext();
+    writer.append("正文");
+    frames.runNext();
+    expect(rendered).toEqual([]);
+    waiting = false;
+    frames.runNext();
+    expect(rendered).toEqual(["首"]);
+    const done = writer.finish();
+    frames.runAll();
+    await expect(done).resolves.toBe("首段正文");
+  });
+
+  it("等待期间切到后台仍立即展示完整正文并结束", async () => {
+    const frames = manualFrames();
+    let visible = true;
+    const render = vi.fn();
+    const writer = createStreamTypewriter({
+      onRender: render,
+      scheduleFrame: frames.schedule,
+      cancelFrame: frames.cancel,
+      shouldWait: () => true,
+      shouldAnimate: () => visible
+    });
+    writer.append("后台正文");
+    const done = writer.finish();
+    frames.runNext();
+    expect(render).not.toHaveBeenCalled();
+    visible = false;
+    frames.runNext();
+    await expect(done).resolves.toBe("后台正文");
+    expect(frames.runAll()).toBe(0);
+  });
+
   it("根据共享流速让后续轮次继承较快的显示速度", () => {
     let currentTime = 0;
     const speedController = createStreamTypewriterSpeedController({ now: () => currentTime });
