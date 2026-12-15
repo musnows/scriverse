@@ -3,7 +3,7 @@ import { buildRelationshipGraph, createGalaxyRenderer, normalizeGalaxyFrameRate,
 import { formatDateTime, normalizeParagraphSpacing } from "/text-formatting.js?v=20260713-saved-at-seconds";
 import { countProseWords } from "/text-count.js?v=20260906-chapter-word-count-consistency-v1";
 import { renderMarkdown } from "/markdown.js?v=20260912-stream-render-v2";
-import { createStreamingMarkdownRenderer } from "/stream-markdown.js?v=20260912-stream-render-v2";
+import { createStreamingMarkdownRenderer } from "/stream-markdown.js?v=20261215-stream-settle-v1";
 import { createAiRenderScheduler } from "/ai-render-scheduler.js?v=20260912-stream-render-v2";
 import { shouldFollowAiFeedAfterScroll } from "/ai-feed-scroll.js?v=20261013-manual-scroll-intent-v1";
 import { createImWorkspace } from "/im.js?v=20260904-im-judge-outcomes-v106&feature=page-size-20-v1";
@@ -4029,7 +4029,7 @@ document.addEventListener("visibilitychange", () => aiStreamRenders.refresh());
 const aiPanelVisibilityObserver = new MutationObserver(() => aiStreamRenders.refresh());
 aiPanelVisibilityObserver.observe($("#app"), { attributes: true, attributeFilter: ["class"] });
 
-function updateAiMarkdown(body, content) {
+function updateAiMarkdown(body, content, onSettled = null) {
   let render = aiMarkdownRenderers.get(body);
   if (!render) {
     const target = { element: body };
@@ -4044,7 +4044,7 @@ function updateAiMarkdown(body, content) {
     });
     aiMarkdownRenderers.set(body, render);
   }
-  return render(content);
+  return render(content, onSettled);
 }
 const AI_FEED_BOTTOM_THRESHOLD_PX = 24;
 let markdownTableMenuTarget = null;
@@ -4102,6 +4102,7 @@ function bindAiFeedAutoScroll(feed) {
     aiFeedScrollFrames.delete(feed);
   };
   const update = () => {
+    if (!feed.clientHeight && aiFeedAutoScrollStates.has(feed)) return;
     const previousScrollTop = aiFeedLastScrollTops.get(feed) ?? feed.scrollTop;
     const scrollTop = feed.scrollTop;
     aiFeedLastScrollTops.set(feed, scrollTop);
@@ -4135,8 +4136,10 @@ function scrollAiFeedToBottom(feed = $("#ai-feed"), { force = false } = {}) {
   const currentFrame = aiFeedScrollFrames.get(feed);
   if (currentFrame !== undefined || !aiStreamTargetVisible(feed)) return;
   const nextFrame = window.requestAnimationFrame(() => {
-    feed.scrollTop = feed.scrollHeight;
     aiFeedScrollFrames.delete(feed);
+    if (!aiFeedAutoScrollStates.get(feed) || !aiStreamTargetVisible(feed)) return;
+    feed.scrollTop = feed.scrollHeight;
+    aiFeedLastScrollTops.set(feed, feed.scrollTop);
   });
   aiFeedScrollFrames.set(feed, nextFrame);
 }
@@ -4703,6 +4706,17 @@ function resolveAiProcessDuration(metadata, steps, completedAt) {
   return Math.max(0, completedTime - Math.min(...startedTimes));
 }
 
+function finishAiStreamLayout(feed, message, body, steps, durationMs) {
+  const following = aiFeedAutoScrollStates.get(feed);
+  const bodyTop = following ? null : body.getBoundingClientRect().top;
+  renderAiProcessSteps(message, steps, true, durationMs);
+  // 折叠可能使浏览器自动调低 scrollTop。只补偿浏览器尚未锚定的正文位移。
+  if (bodyTop !== null && bodyTop <= feed.getBoundingClientRect().top) {
+    feed.scrollTop += body.getBoundingClientRect().top - bodyTop;
+  }
+  aiFeedLastScrollTops.set(feed, feed.scrollTop);
+}
+
 function shouldRenderAiProcessStep(step) {
   if (step?.type === "context_compaction") return true;
   if (step?.type === "tool" && step.toolCall) return true;
@@ -4744,7 +4758,8 @@ function renderAiProcessSteps(message, steps, completed, durationMs = null, visi
       if (details.open && current?.deferred) renderAiProcessSteps(message, current.steps, current.completed, current.durationMs, current.visibleContents);
     });
   }
-  if (completed && !details.open && (!cached || cached.deferred)) {
+  if (completed && !details.open) {
+    if (cached) list.replaceChildren();
     aiProcessRenderStates.set(message, { details, summary, title, status, list, entries, completed, steps, durationMs, visibleContents, deferred: true });
     return;
   }
@@ -20325,10 +20340,11 @@ async function streamChat(requestHolder, body, idempotencyKey, { endpoint = null
     shouldAnimate: () => aiStreamTargetVisible(feed),
     onRender: (text, progress) => {
       if (!aiRequestTargetsCurrentState(requestHolder.snapshot) || !mountAssistantMessage()) return;
+      const target = message;
       aiStreamRenders.enqueue(content, () => {
-        if (!aiRequestTargetsCurrentState(requestHolder.snapshot) && message.classList.contains("is-streaming")) return;
+        if (target !== message || !target.classList.contains("is-streaming") || !aiRequestTargetsCurrentState(requestHolder.snapshot)) return;
         updateAiMarkdown(content, text);
-        if (message.classList.contains("is-streaming")) renderAiStreamingCharacterProgress(meta, progress.visibleCharacters);
+        renderAiStreamingCharacterProgress(meta, progress.visibleCharacters);
         scrollAiFeedToBottom(feed);
       });
     }
@@ -20356,8 +20372,15 @@ async function streamChat(requestHolder, body, idempotencyKey, { endpoint = null
   const renderStreamingProcessSteps = (completed, durationMs = elapsedProcessTime()) => {
     if (!aiRequestTargetsCurrentState(requestHolder.snapshot)) return;
     const target = message;
+    const body = content;
+    const steps = processSteps;
+    const text = streamedText;
     aiStreamRenders.enqueue(target, () => {
-      renderAiProcessSteps(target, processSteps, completed, durationMs, processStepVisibleContents);
+      if (completed) {
+        updateAiMarkdown(body, text, () => finishAiStreamLayout(feed, target, body, steps, durationMs));
+        return;
+      }
+      renderAiProcessSteps(target, steps, false, durationMs, processStepVisibleContents);
       scrollAiFeedToBottom(feed);
     });
   };

@@ -1,7 +1,38 @@
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { shouldFollowAiFeedAfterScroll } from "../../src/public/ai-feed-scroll.js";
 
 describe("AI feed scroll intent", () => {
+  const application = readFileSync("src/public/app.js", "utf8");
+  const layoutSource = application.slice(application.indexOf("function finishAiStreamLayout("), application.indexOf("function shouldRenderAiProcessStep("));
+
+  it.each([
+    { following: true, anchored: true, scrollTop: 2400, expected: 400 },
+    { following: false, anchored: true, scrollTop: 2400, expected: 400 },
+    { following: false, anchored: false, scrollTop: 2400, expected: 400 },
+    { following: false, anchored: false, scrollTop: 50, expected: 50 }
+  ])("折叠时保留跟随或阅读位置 $following / $anchored / $scrollTop", ({ following, anchored, scrollTop, expected }) => {
+    const feed = { scrollTop, getBoundingClientRect: () => ({ top: 100 }) };
+    const tops = new WeakMap([[feed, feed.scrollTop]]);
+    let bodyOffset = 2200;
+    const body = { getBoundingClientRect: () => ({ top: bodyOffset - feed.scrollTop }) };
+    const finish = runInNewContext(`${layoutSource}\nfinishAiStreamLayout`, {
+      aiFeedLastScrollTops: tops,
+      aiFeedAutoScrollStates: new WeakMap([[feed, following]]),
+      renderAiProcessSteps() {
+        bodyOffset -= 2000;
+        if (anchored) feed.scrollTop -= 2000;
+      }
+    }) as (feed: object, message: object, body: object, steps: unknown[], duration: number) => void;
+    finish(feed, {}, body, [], 123);
+    expect(feed.scrollTop).toBe(expected);
+    expect(tops.get(feed)).toBe(expected);
+    expect(shouldFollowAiFeedAfterScroll({
+      previousScrollTop: tops.get(feed)!, scrollTop: feed.scrollTop, nearBottom: true, shouldFollow: following
+    })).toBe(following);
+  });
+
   it("stops following after any upward movement, including within the bottom threshold", () => {
     expect(shouldFollowAiFeedAfterScroll({
       previousScrollTop: 100,
