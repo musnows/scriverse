@@ -33,10 +33,30 @@ describe("AI feed scroll intent", () => {
     })).toBe(following);
   });
 
+  it.each([
+    { previousScrollTop: 236, scrollTop: 198, maxScrollTop: 198 },
+    { previousScrollTop: 356.5, scrollTop: 318.5, maxScrollTop: 318 },
+    { previousScrollTop: 35, scrollTop: 0, maxScrollTop: 0 }
+  ])("快捷指令收起后仍跟随浏览器调整后的底部 $scrollTop", (position) => {
+    expect(shouldFollowAiFeedAfterScroll({ ...position, nearBottom: true, shouldFollow: true })).toBe(true);
+    expect(shouldFollowAiFeedAfterScroll({ ...position, nearBottom: true, shouldFollow: false })).toBe(false);
+  });
+
+  it("布局收缩期间手动滚离底部仍然暂停跟随", () => {
+    expect(shouldFollowAiFeedAfterScroll({
+      previousScrollTop: 236,
+      scrollTop: 190,
+      maxScrollTop: 198,
+      nearBottom: true,
+      shouldFollow: true
+    })).toBe(false);
+  });
+
   it("stops following after any upward movement, including within the bottom threshold", () => {
     expect(shouldFollowAiFeedAfterScroll({
       previousScrollTop: 100,
       scrollTop: 90,
+      maxScrollTop: 100,
       nearBottom: true,
       shouldFollow: true
     })).toBe(false);
