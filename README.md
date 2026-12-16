@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  在线演示：<a href="https://scriverse.top/">https://scriverse.top/</a>
+  在线演示：<a href="https://scriverse.top/">https://scriverse.top/</a> · <a href="https://socialistic.ai/zh/skill/scriverse-ca893a?utm_source=github&utm_medium=readme&utm_campaign=20261213-chinese-novel-gen-skill-authors&utm_content=hyperlink">免配置在线试用叙界</a>
 </p>
 
 <p align="center">
