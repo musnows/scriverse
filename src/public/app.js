@@ -6039,9 +6039,16 @@ async function prepareAiRequestConversation(requestHolder, taskType, scope) {
     });
     assertAiRequestCurrent(request);
     if (String(conversation.workId ?? "") !== request.workId) throw new Error("新对话不属于请求作品");
-    applyNewAiConversation(conversation, tab);
+    // 首条消息和请求提示已在页签中，创建会话返回的空历史会清掉它们。
+    tab.conversationId = conversation.id;
     requestHolder.snapshot = aiRequestManager.bind(request, { conversationId: conversation.id });
     request = requestHolder.snapshot;
+    if (isActiveAiChatTab(tab)) {
+      state.aiConversationId = conversation.id;
+      setAiHistoryVisible(false);
+    }
+    upsertAiConversationSummary(conversation);
+    applyAiConversationTitle(conversation.title, conversation.id);
   }
   const taskConversation = await api(`/api/ai-conversations/${encodeURIComponent(request.conversationId)}/task-type`, {
     method: "PATCH",

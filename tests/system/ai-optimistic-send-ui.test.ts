@@ -25,7 +25,20 @@ describe("AI 消息即时发送界面", () => {
     expect(pendingIndex).toBeGreaterThan(clearIndex);
     expect(modelLoadIndex).toBeGreaterThan(pendingIndex);
     expect(application).toContain('message.innerHTML = \'<div class="message-body" data-testid="ai-stream-content" aria-live="polite" aria-busy="true"></div><div class="message-meta">正在请求……</div>\'');
-    expect(page).toContain("feature=ai-optimistic-send-v2");
+    expect(page).toContain("feature=ai-optimistic-send-v3");
+  });
+
+  it("首条消息创建会话时绑定当前页签，保留发送中的气泡", async () => {
+    const application = await readFile(join(process.cwd(), "src", "public", "app.js"), "utf8");
+    const prepare = application.slice(
+      application.indexOf("async function prepareAiRequestConversation"),
+      application.indexOf("async function persistAiConversationMessage")
+    );
+
+    expect(prepare).toContain("tab.conversationId = conversation.id");
+    expect(prepare).toContain("state.aiConversationId = conversation.id");
+    expect(prepare).toContain("aiRequestManager.bind(request, { conversationId: conversation.id })");
+    expect(prepare).not.toMatch(/applyNewAiConversation|applyConversationToAiChatTab|renderAiConversationMessages|resetAiFeed/);
   });
 
   it("用服务端确认消息替换临时气泡并在失败时显示错误卡片", async () => {
