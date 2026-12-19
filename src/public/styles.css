@@ -4603,6 +4603,7 @@ select:focus, input:focus, textarea:focus { border-color: #a77768; box-shadow: 0
   .module-header-actions { justify-content: stretch; }
   .module-header-actions > * { flex: 1 1 auto; }
   .module-content { padding: 18px 0 56px; }
+  .config-section:has(.ai-write-tools) { padding-right: 26px; }
   .card-grid, .provider-card-grid { grid-template-columns: minmax(0, 1fr); }
   .record-card { padding: 15px; }
   .character-card.has-card-edit > .character-pin-button, .character-card.has-card-edit > .character-favorite-button, .character-card.has-card-edit > .record-card-edit { top: 8px; }

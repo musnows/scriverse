@@ -60,6 +60,31 @@ describe("AI 可写工具与审批中心 API", () => {
     expect(manager.getEnabledTools(workId).settings).toBe(true);
   });
 
+  it("同一审批按顺序精确替换和追加正文，保留版本并可一次撤销", async () => {
+    const { chapter, work } = await seedChapter(runtime, "第一段。\n第二段。");
+    const id = String(work.id);
+    const entityId = String(chapter.id);
+    await request(runtime.app).put(`/api/works/${id}/ai/tools`).send({ tools: { prose: true } }).expect(200);
+    const plan = manager.createWritePlan({
+      workId: id, conversationId: null, initiator: null, conversationOwnerUserId: null,
+      aiSummary: "修订并续写",
+      operations: [
+        { opType: "update_entry", entityType: "chapter", entityId, input: { action: "replace_str", oldStr: "第一段。", newStr: "$&第一行。" } },
+        { opType: "update_entry", entityType: "chapter", entityId, input: { action: "append_str", text: "第三段。" } }
+      ]
+    });
+    expect(plan.operations[0]?.fields[0]).toMatchObject({ before: "第一段。", after: "$&第一行。" });
+    expect(runtime.store.getChapter(entityId).content).toBe(chapter.content);
+    const endpoint = `/api/works/${id}/ai/write-plans`;
+    await request(runtime.app).post(`${endpoint}/${plan.id}/confirm`).expect(200);
+    await request(runtime.app).post(`${endpoint}/${plan.id}/confirm`).expect(409);
+    expect(runtime.store.getChapter(entityId)).toMatchObject({ content: "$&第一行。\n第二段。\n\n第三段。", versionNo: 3 });
+    expect(runtime.store.listChapterVersions(entityId)[0]).toMatchObject({ source: "ai", sourceRef: `ai-plan:${plan.id}:2` });
+    const undo = await request(runtime.app).post(`${endpoint}/${plan.id}/undo`).expect(201);
+    await request(runtime.app).post(`${endpoint}/${undo.body.data.id}/confirm`).expect(200);
+    expect(runtime.store.getChapter(entityId)).toMatchObject({ content: chapter.content, versionNo: 4 });
+  });
+
   it("审批计划可以经由 HTTP 确认、拒绝重复确认并走撤销闭环", async () => {
     manager.updateToolSettings(workId, { settings: true }, null);
     const setting = await runtime.store.createSetting(workId, { title: "旧标题", category: "地点", content: "内容" });

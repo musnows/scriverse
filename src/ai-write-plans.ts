@@ -43,6 +43,7 @@ export const AI_WRITE_TOOL_IDS = [
   "timeline",
   "relationships",
   "outlines",
+  "prose",
   "annotations",
   "analysis_tasks",
   "ask_user_questions"
@@ -58,6 +59,7 @@ export const aiWriteToolLabels: Record<AiWriteToolId, string> = {
   timeline: "时间线",
   relationships: "人物关系",
   outlines: "大纲/伏笔",
+  prose: "正文编辑",
   annotations: "正文评论与待办",
   analysis_tasks: "分析任务",
   ask_user_questions: "用户提问"
@@ -71,6 +73,7 @@ export const aiWriteToolDescriptions: Record<AiWriteToolId, string> = {
   timeline: "允许侧边栏 AI 创建或编辑时间轴轨道与事件（不能删除）。",
   relationships: "允许侧边栏 AI 创建或编辑人物关系（不能删除）。",
   outlines: "允许侧边栏 AI 编辑章节大纲以及创建或编辑伏笔（不能删除）。",
+  prose: "允许侧边栏 AI 在指定分卷新建章节、精确替换原文或在章末追加内容。",
   annotations: "允许侧边栏 AI 复用现有批注能力，在正文指定位置创建评论或待办。",
   analysis_tasks: "允许侧边栏 AI 触发已有类型的分析任务进入现有队列。",
   ask_user_questions: "允许侧边栏 AI 通过 AskUserQuestions 向用户批量提出单选问题。"
@@ -244,6 +247,56 @@ const foreshadowInputSchema = z.object({
   resolutionNote: z.string().max(100_000).optional()
 }).strict();
 
+const chapterTextSchema = z.string().min(1).max(2_000_000).refine((text) => text.trim().length > 0, "正文不能为空");
+const chapterCreateSchema = z.object({
+  volumeId: identifierSchema.describe("story_index 返回的所属分卷 ID"),
+  chapterType: z.enum(["正文", "番外", "设定", "作者的话", "其他"]),
+  title: z.string().trim().min(1).max(300),
+  content: chapterTextSchema
+}).strict();
+
+const chapterEditSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("replace_str"),
+    oldStr: chapterTextSchema.describe("章节中唯一匹配的原文，保留空格和换行"),
+    newStr: chapterTextSchema.describe("替换后的文字，按字面写入")
+  }).strict(),
+  z.object({
+    action: z.literal("append_str"),
+    text: chapterTextSchema,
+    blankLine: z.boolean().default(true).describe("默认在原文和追加内容之间留一空行，false 表示直接拼接")
+  }).strict()
+]);
+
+function editChapterText(content: string, edit: z.infer<typeof chapterEditSchema>) {
+  let before = "";
+  let after: string;
+  let offset = content.length;
+  let label: string;
+  if (edit.action === "replace_str") {
+    before = edit.oldStr;
+    after = edit.newStr;
+    offset = content.indexOf(before);
+    if (offset < 0) throw new AppError(400, "AI_PLAN_TEXT_NOT_FOUND", "原文未匹配，请重新读取章节");
+    if (content.indexOf(before, offset + 1) >= 0) {
+      throw new AppError(400, "AI_PLAN_TEXT_AMBIGUOUS", "原文匹配多处，请补充上下文以唯一定位");
+    }
+    if (before === after) throw new AppError(400, "AI_PLAN_TEXT_UNCHANGED", "替换前后内容相同");
+    label = "替换原文";
+  } else {
+    const newline = content.endsWith("\r\n") ? "\r\n" : "\n";
+    const needsGap = edit.blankLine && content.length > 0;
+    const hasGap = /\r?\n[ \t]*\r?\n$/u.test(content) || /^(?:\r?\n){2}/u.test(edit.text);
+    const lineBreaks = Number(content.endsWith("\n")) + Number(/^\r?\n/u.test(edit.text));
+    const separator = needsGap && !hasGap ? newline.repeat(2 - lineBreaks) : "";
+    after = separator + edit.text;
+    label = needsGap ? "章末追加（空一行）" : "章末追加";
+  }
+  const next = content.slice(0, offset) + after + content.slice(offset + before.length);
+  if (next.length > 2_000_000) throw new AppError(400, "AI_PLAN_TEXT_TOO_LONG", "修改后正文超过 200 万字符");
+  return { next, field: { key: "content", label, before, after, changed: true } };
+}
+
 /** 词条实体类型：用于 create_entry / update_entry。 */
 export const AI_ENTRY_ENTITY_TYPES = [
   "setting",
@@ -253,6 +306,7 @@ export const AI_ENTRY_ENTITY_TYPES = [
   "timeline-track",
   "timeline-event",
   "relationship",
+  "chapter",
   "chapter-outline",
   "foreshadow"
 ] as const;
@@ -262,6 +316,7 @@ export type AiEntryEntityType = (typeof AI_ENTRY_ENTITY_TYPES)[number];
 const entryEntityTypeSchema = z.enum(AI_ENTRY_ENTITY_TYPES);
 
 const entryEntitySchemas = {
+  chapter: chapterCreateSchema,
   setting: settingInputSchema,
   character: characterInputSchema,
   race: raceInputSchema,
@@ -273,8 +328,9 @@ const entryEntitySchemas = {
   foreshadow: foreshadowInputSchema
 } as const;
 
-/** 编辑操作：所有实体类型都使用 partial 形态，且必须包含至少一个修改字段。 */
+/** 编辑操作：正文只允许精确替换和追加，其他实体至少提供一个修改字段。 */
 const entryEntityUpdateSchemas = {
+  chapter: chapterEditSchema,
   setting: settingInputSchema.partial().refine(hasAtLeastOneField, { message: "至少需要提供一个修改字段" }),
   character: characterInputSchema.partial().refine(hasAtLeastOneField, { message: "至少需要提供一个修改字段" }),
   race: raceInputSchema.partial().refine(hasAtLeastOneField, { message: "至少需要提供一个修改字段" }),
@@ -312,6 +368,7 @@ export function aiWritePlanOperationToolSchemas(
     ...(toggles.organizations ? ["organization" as const] : []),
     ...(toggles.timeline ? ["timeline-track" as const, "timeline-event" as const] : []),
     ...(toggles.relationships ? ["relationship" as const] : []),
+    ...(toggles.prose ? ["chapter" as const] : []),
     ...(toggles.outlines ? ["chapter-outline" as const, "foreshadow" as const] : [])
   ];
   const identifierJsonSchema = { type: "string", minLength: 1, maxLength: 200 };
@@ -517,6 +574,7 @@ export function aiEntryEntityTypeLabel(entityType: AiEntryEntityType): string {
     case "timeline-track": return "时间轴轨道";
     case "timeline-event": return "时间轴事件";
     case "relationship": return "人物关系";
+    case "chapter": return "正文章节";
     case "chapter-outline": return "章节大纲";
     case "foreshadow": return "伏笔";
   }
@@ -570,6 +628,7 @@ export const annotationKindLabels: Record<string, string> = {
 type FieldLabelMap = Record<string, string>;
 
 const fieldLabelsByEntity: Record<AiEntryEntityType, FieldLabelMap> = {
+  chapter: { title: "标题", volumeId: "所属分卷", chapterType: "章节类型", content: "正文" },
   setting: {
     title: "标题",
     category: "分类",
@@ -678,6 +737,7 @@ const enumValueLabelsByField: Record<string, Record<string, string>> = {
 
 function completeCreatePreview(entityType: AiEntryEntityType, input: Record<string, unknown>): Record<string, unknown> {
   const defaults: Record<AiEntryEntityType, Record<string, unknown>> = {
+    chapter: {},
     setting: { tags: [], authorNote: "" },
     character: { isDead: false, code: "", aliases: [], raceId: null, organizationIds: [], attributes: {}, profile: {}, currentState: {} },
     race: { isExtinct: false, parentRaceId: null, description: "", settingsMarkdown: "" },
@@ -938,11 +998,13 @@ const moduleForTool: Record<Exclude<AiWriteToolId, "annotations" | "analysis_tas
   organizations: "organizations",
   timeline: "timeline",
   relationships: "relationships",
+  prose: "prose",
   outlines: "outlines"
 };
 
 function moduleForEntityType(entityType: AiEntryEntityType): string {
   switch (entityType) {
+    case "chapter": return "prose";
     case "setting": return "settings";
     case "character": return "characters";
     case "race": return "races";
@@ -1012,6 +1074,9 @@ export function normalizePlanOperations(
   const normalized: NormalizedPlanOperation[] = [];
   for (const [offset, item] of rawList.data.entries()) {
     const index = offset + 1;
+    if ("entityType" in item && item.entityType === "chapter" && item.chapterId !== undefined) {
+      throw new AppError(400, "AI_PLAN_OPERATION_INVALID", "正文新建时只需指定分卷，编辑时请用 entityId 指定章节");
+    }
     switch (item.opType) {
       case "create_entry": {
         const { entityType } = item;
@@ -1498,6 +1563,10 @@ export class AiWritePlanManager {
   // --------------------------------------------------------------- 版本定位
 
   private currentEntityVersionNo(entityType: AiEntryEntityType, entityId: string): number | null {
+    if (entityType === "chapter") {
+      const chapter = this.safeGet(() => this.store.getChapter(entityId));
+      return chapter ? Number(chapter.versionNo) : null;
+    }
     if (entityType === "character") {
       const row = this.database.get<{ version_no: number | null }>(
         "SELECT MAX(version_no) AS version_no FROM character_versions WHERE character_id = ?",
@@ -1521,6 +1590,11 @@ export class AiWritePlanManager {
   }
 
   private referenceVersion(workId: string, entityType: string, entityId: string): number | null {
+    if (entityType === "volume") {
+      const volume = this.store.getVolume(entityId);
+      if (volume.workId !== workId) throw crossWorkError();
+      return Number(volume.versionNo);
+    }
     if (entityType === "chapter") {
       const chapter = this.store.getChapter(entityId);
       if (String(chapter.workId) !== workId) throw crossWorkError();
@@ -1582,6 +1656,7 @@ export class AiWritePlanManager {
     }
     if (operation.opType === "create_entry" || operation.opType === "update_entry") {
       const input = operation.input;
+      if (operation.entityType === "chapter" && operation.opType === "create_entry") add("volume", input.volumeId);
       if (operation.entityType === "chapter-outline") add("chapter", operation.chapterId);
       if (operation.entityType === "character") {
         add("race", input.raceId);
@@ -1622,10 +1697,14 @@ export class AiWritePlanManager {
     const operations = normalizePlanOperations(input.operations, maxOperations, this.chapterAnnotationNoteMaxLength);
 
     const toggles = this.getEnabledTools(workId);
+    if (input.conversationId && operations.some((operation) => "entityType" in operation && operation.entityType === "chapter")) {
+      toggles.prose = toggles.prose && this.getConversationTools(workId, input.conversationId).prose;
+    }
     const effective = this.effectiveWritePermissions(input.initiator, input.conversationOwnerUserId, workId);
 
     // 先统一做逐操作校验，收集标题与详情。
-    const prepared = operations.map((operation) => this.prepareOperation(workId, operation, effective, toggles));
+    const chapterDrafts = new Map<string, string>();
+    const prepared = operations.map((operation) => this.prepareOperation(workId, operation, effective, toggles, chapterDrafts));
 
     const planId = randomId("aiPlan");
     const timestamp = now();
@@ -1679,7 +1758,8 @@ export class AiWritePlanManager {
     workId: string,
     operation: NormalizedPlanOperation,
     effective: WorkModulePermissions,
-    toggles: AiWriteToolsView
+    toggles: AiWriteToolsView,
+    chapterDrafts: Map<string, string>
   ): {
     operation: NormalizedPlanOperation;
     requirement: PlanOperationRequirement;
@@ -1768,6 +1848,10 @@ export class AiWritePlanManager {
       const versionSnapshot = this.operationVersionSnapshot(workId, operation);
       const input = operation.input as Record<string, unknown>;
       let title = String(input.name ?? input.title ?? "");
+      const preview = completeCreatePreview(operation.entityType, input);
+      if (operation.entityType === "chapter") {
+        preview.volumeId = this.store.getVolume(String(input.volumeId)).title;
+      }
       if (operation.entityType === "chapter-outline") {
         const chapter = this.store.getChapter(operation.chapterId ?? "");
         if (String(chapter.workId) !== workId) throw crossWorkError();
@@ -1786,7 +1870,7 @@ export class AiWritePlanManager {
           action: "新增",
           title,
           versionSnapshot,
-          fields: Object.entries(completeCreatePreview(operation.entityType, operation.input as Record<string, unknown>)).map(([key, value]) => ({
+          fields: Object.entries(preview).map(([key, value]) => ({
             key,
             label: fieldLabelsByEntity[operation.entityType][key] ?? key,
             after: formatFieldValue(key, value),
@@ -1800,6 +1884,21 @@ export class AiWritePlanManager {
     const lookup = this.locateUpdateTarget(workId, operation);
     if (!lookup.exists) {
       throw new AppError(404, "AI_PLAN_TARGET_NOT_FOUND", `要编辑的${aiEntryEntityTypeLabel(operation.entityType)}不存在：${lookup.targetTitle || operation.entityId || ""}`);
+    }
+    if (operation.entityType === "chapter" && lookup.current) {
+      const current = lookup.current;
+      const content = chapterDrafts.get(lookup.entityId) ?? String(current.content);
+      const { next, field } = editChapterText(content, chapterEditSchema.parse(operation.input));
+      chapterDrafts.set(lookup.entityId, next);
+      const volume = this.store.getVolume(String(current.volumeId));
+      return {
+        operation,
+        requirement,
+        targetEntityId: lookup.entityId,
+        targetVersionNo: lookup.currentVersionNo,
+        title: [volume.title, current.title, current.chapterType].join(" / "),
+        detail: { fields: [field], versionSnapshot: [{ entityType: "volume", entityId: volume.id, versionNo: volume.versionNo }] }
+      };
     }
     const detail = {
       affectedModule: requirement.writeModules[0],
@@ -1867,6 +1966,14 @@ export class AiWritePlanManager {
     }
     const entityId = operation.entityId ?? "";
     switch (entityType) {
+      case "chapter": {
+        const current = this.store.getChapter(entityId);
+        this.assertSameWork(current, workId);
+        if (current.chapterType === "作者的话") {
+          throw new AppError(400, "CHAPTER_AUTHOR_NOTE_EXCLUDED", "作者的话不参与 AI 正文编辑");
+        }
+        return { exists: true, entityId, current, currentVersionNo: Number(current.versionNo), targetTitle: String(current.title) };
+      }
       case "setting": {
         const current = this.safeGet(() => this.store.getSetting(entityId));
         this.assertSameWork(current, workId);
@@ -2184,6 +2291,9 @@ export class AiWritePlanManager {
       const entityInput = stripMetadata(input.input) as never;
       let created: Record<string, unknown>;
       switch (entityType) {
+        case "chapter":
+          created = this.store.createChapter(workId, chapterCreateSchema.parse(input.input), "ai", sourceRef);
+          break;
         case "setting":
           created = this.store.createSetting(workId, entityInput as never, "ai", sourceRef);
           break;
@@ -2222,8 +2332,29 @@ export class AiWritePlanManager {
       const entityId = String(operation.entity_id);
       const entityInput = stripMetadata(input.input) as never;
       const expectedVersionNo = operation.target_version_no === null ? undefined : operation.target_version_no;
-      const undoPayload = prepareUndoPayload(detail, entityType, entityId);
+      const undoPayload = entityType === "chapter"
+        ? { undoJson: { entityId, beforeFields: { restoreVersionNo: expectedVersionNo } } }
+        : prepareUndoPayload(detail, entityType, entityId);
       switch (entityType) {
+        case "chapter": {
+          // 同一计划内的操作按顺序执行。事务开始时已统一校验原版本。
+          const chapter = this.store.getChapter(entityId);
+          this.assertSameWork(chapter, workId);
+          let content: string;
+          if (detail.revertedFromPlanId) {
+            const { restoreVersionNo } = z.object({ restoreVersionNo: z.number().int().positive() }).strict().parse(input.input);
+            const version = this.database.get<{ content: string }>(
+              "SELECT content FROM chapter_versions WHERE work_id = ? AND chapter_id = ? AND version_no = ?",
+              workId, entityId, restoreVersionNo
+            );
+            if (!version) throw new AppError(409, "AI_PLAN_VERSION_MISSING", "原正文版本不存在");
+            content = version.content;
+          } else {
+            content = editChapterText(String(chapter.content), chapterEditSchema.parse(input.input)).next;
+          }
+          this.store.saveChapter(entityId, { content }, "ai", sourceRef, changeNote, Number(chapter.versionNo));
+          break;
+        }
         case "setting":
           this.store.updateSetting(entityId, entityInput, "ai", sourceRef, changeNote, expectedVersionNo);
           break;
@@ -2412,6 +2543,7 @@ export class AiWritePlanManager {
         const undoPayload = detail.undoPayload as Record<string, unknown> | undefined;
         // 仅恢复“编辑已有条目”且执行成功的操作；AI 新建条目不可通过撤销删除。
         if (!undoPayload) continue;
+        if (operation.entity_type === "chapter" && !eligibility.eligibleOps.some((item) => item.seq === operation.seq)) continue;
         if (String(operation.op_type) !== "update_entry") continue;
         if (!operation.result_entity_id || operation.result_version_no === null) continue;
         if (String(undoPayload.entityId) !== String(operation.result_entity_id)) continue;

@@ -1976,8 +1976,12 @@ export function writePlanToolDefinition(
     ...(toggles.organizations ? ["organization"] : []),
     ...(toggles.timeline ? ["timeline-track", "timeline-event"] : []),
     ...(toggles.relationships ? ["relationship"] : []),
+    ...(toggles.prose ? ["chapter"] : []),
     ...(toggles.outlines ? ["chapter-outline", "foreshadow"] : [])
   ];
+  const chapterGuidance = toggles.prose
+    ? "正文用 entityType=chapter。新建时用 story_index 查询分卷（包括空卷），传 volumeId、chapterType、title、content。修改前用 read_chapters 获取原文，以章节 ID 为 entityId，input.action 使用 replace_str 唯一精确替换或 append_str 章末追加。禁止删除章节、清空正文或修改作者的话。"
+    : "";
   const operationSchemas = aiWritePlanOperationToolSchemas(toggles, chapterAnnotationNoteMaxLength);
   const operationTypes = [
     ...(entityTypes.length > 0 ? ["create_entry", "update_entry"] : []),
@@ -1988,7 +1992,7 @@ export function writePlanToolDefinition(
     type: "function",
     function: {
       name: "propose_write_plan",
-      description: `把已开启能力范围内的写操作整理成修改计划提交审批。当前可用操作：${operationTypes.join("、")}；关闭的模块不会出现在 schema 中。每个操作必须严格匹配 oneOf 中对应的唯一分支，不得附带该分支未声明的字段；create_entry 的对象 ID 由系统生成。`,
+      description: `把已开启能力范围内的写操作整理成修改计划提交审批。当前可用操作：${operationTypes.join("、")}；关闭的模块不会出现在 schema 中。每个操作必须严格匹配 oneOf 中对应的唯一分支，不得附带该分支未声明的字段；create_entry 的对象 ID 由系统生成。${chapterGuidance}`,
       parameters: {
         type: "object",
         properties: {
@@ -7870,7 +7874,7 @@ export class AiManager {
     const interactiveWriteGuidance = enabledToolIds.includes("propose_write_plan")
       ? [
           "你没有直接修改作品数据的权限。需要新建或编辑世界设定、角色、种族、组织、时间线轨道与事件、人物关系、章节大纲或伏笔时，必须把改动整理为 create_entry / update_entry 操作并用 propose_write_plan 提交完整计划；同一个计划还可以混入 create_annotation（给指定章节行区间添加评论或待办）和 create_task（触发既有的分析任务类型）。",
-          "每个操作只能包含工具 schema 对应 oneOf 分支声明的字段。create_entry 禁止携带 entityId 或 scope，对象 ID 由系统在作者确认后生成；input 必须使用该实体 schema 声明的准确字段。每个 update_entry 的目标 entityId 必须来自真实查询到的对象，章节大纲用 chapterId 定位；禁止提交删除操作，禁止试图修改章节正文本身，人物关系的编辑不能改动端点人物。",
+          "每个操作只能包含工具 schema 对应 oneOf 分支声明的字段。create_entry 禁止携带 entityId 或 scope，对象 ID 由系统在作者确认后生成；input 必须使用该实体 schema 声明的准确字段。每个 update_entry 的目标 entityId 必须来自真实查询到的对象，章节大纲用 chapterId 定位；禁止提交删除操作，只有工具 schema 提供 chapter 实体时才可提交正文修改计划，人物关系的编辑不能改动端点人物。",
           "计划提交后由系统按当前数据库生成逐字段 diff 并送入审批中心等待作者确认；你只需告知作者计划已在审批中心等待确认，不得宣称写入已完成。"
         ]
       : [];
@@ -9505,6 +9509,8 @@ export class AiManager {
         result
       };
     }
+    const proseEditing = (name === "story_index" || name === "read_chapters") && conversationId
+      && this.aiWritePlanManager?.getConversationTools(workId, conversationId).prose;
     if (name === "story_index") {
       const { chapterOffset, limit, cursor } = args as z.infer<typeof storyIndexArguments>;
       const work = this.store.getWork(workId);
@@ -9523,6 +9529,11 @@ export class AiManager {
         chapterCount: work.chapterCount,
         wordCount: work.wordCount
       }], maximumRecordChars).map((record) => ({ ...record, _toolResultSection: "work" }));
+      const volumes = proseEditing && chapterOffset === 0
+        ? this.store.getWorkVolumeDirectory(workId).volumes as Record<string, unknown>[]
+        : [];
+      const volumeRecords = structuralToolResultRecords(volumes.map(({ id, title }) => ({ volumeId: id, title })), maximumRecordChars)
+        .map((record) => ({ ...record, _toolResultSection: "volume" }));
       const chapterRecords = structuralToolResultRecords(chapterPage.chapters, maximumRecordChars)
         .map((record) => ({ ...record, _toolResultSection: "chapter" }));
       const latestChapterRecords = structuralToolResultRecords(chapterPage.latestChaptersByStructure, maximumRecordChars)
@@ -9536,9 +9547,14 @@ export class AiManager {
             rule: "directoryOrder 非剧情顺序；相同 storyOrder 或 timeSort 不强行定序。"
           }
         : storyOrderingGuide(timelineAvailable);
-      const result = paginateAgentToolResultRecords([...latestChapterRecords, ...workRecords, ...chapterRecords], paginationCursor, (page, pagination) => {
+      const result = paginateAgentToolResultRecords([...latestChapterRecords, ...workRecords, ...volumeRecords, ...chapterRecords], paginationCursor, (page, pagination) => {
         const pageWork = page.flatMap((record) => {
           if (record._toolResultSection !== "work") return [];
+          const { _toolResultSection: _section, ...value } = record;
+          return [value];
+        });
+        const pageVolumes = page.flatMap((record) => {
+          if (record._toolResultSection !== "volume") return [];
           const { _toolResultSection: _section, ...value } = record;
           return [value];
         });
@@ -9565,6 +9581,7 @@ export class AiManager {
           data: {
             ...(pageWork[0] ? { work: pageWork[0] } : {}),
             ...(pageWork.length > 1 ? { workFragments: pageWork } : {}),
+            ...(pageVolumes.length ? { volumes: pageVolumes } : {}),
             storyOrdering: indexStoryOrdering,
             latestChaptersByStructure: pageLatestChapters,
             totalChapters: chapterPage.totalChapters,
@@ -9604,7 +9621,7 @@ export class AiManager {
           const chapter = this.store.getChapter(chapterId);
           if (chapter.workId !== workId) return { chapterId, error: { code: "CHAPTER_WORK_MISMATCH", message: "The requested chapter belongs to a different work." } };
           if (isAuthorNoteChapter(chapter)) return { chapterId, error: { code: "CHAPTER_AUTHOR_NOTE_EXCLUDED", message: "Author notes are excluded from AI context." } };
-          const content = collapseAiBlankLines(String(chapter.content));
+          const content = proseEditing ? String(chapter.content) : collapseAiBlankLines(String(chapter.content));
           return {
             chapterId,
             title: chapter.title,

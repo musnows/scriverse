@@ -56,6 +56,7 @@ describe("AI 可写交互工具（propose_write_plan / ask_user_question）", ()
       timeline: false,
       relationships: false,
       outlines: false,
+      prose: false,
       annotations: true,
       analysis_tasks: false,
       ask_user_questions: false
@@ -63,6 +64,7 @@ describe("AI 可写交互工具（propose_write_plan / ask_user_question）", ()
     const definition = JSON.stringify(tool);
     expect(definition).toContain('"setting"');
     expect(definition).toContain('"create_annotation"');
+    expect(definition).not.toContain('"chapter"');
     expect(definition).not.toContain('"character"');
     expect(definition).not.toContain('"create_task"');
 
@@ -121,6 +123,34 @@ describe("AI 可写交互工具（propose_write_plan / ask_user_question）", ()
       { conversationId: conversationId ?? null }
     );
   }
+
+  it("仅开启正文编辑时可查询空分卷并按工具声明提交章节审批", async () => {
+    const volume = runtime.store.createVolume(workId, { title: "空卷" });
+    const toggles = manager.updateToolSettings(workId, { prose: true }, null);
+    const schema = JSON.stringify(writePlanToolDefinition(toggles));
+    expect(schema).toContain('"required":["volumeId","chapterType","title","content"]');
+    expect(schema).toContain('"replace_str"');
+    expect(schema).toContain('"append_str"');
+    expect(schema).not.toContain('"delete_entry"');
+    const conversation = runtime.store.createAiConversation(workId, "写作");
+    const conversationId = String(conversation.id);
+    const index = await callTool("story_index", {}, conversationId);
+    expect(index.result.data).toMatchObject({ volumes: expect.arrayContaining([{ volumeId: volume.id, title: "空卷" }]) });
+    const submitted = await callTool("propose_write_plan", {
+      aiSummary: "新建番外",
+      operations: [{
+        opType: "create_entry", entityType: "chapter",
+        input: { volumeId: volume.id, chapterType: "番外", title: "尾声", content: "夜深。\n\n\n灯灭。" }
+      }]
+    }, conversationId);
+    expect(submitted.result.plan).toMatchObject({ status: "pending" });
+    expect(runtime.store.listVolumeChapters(String(volume.id))).toHaveLength(0);
+    const planId = String((submitted.result.plan as { id: string }).id);
+    const confirmed = await manager.confirmPlan(planId, workId, null);
+    const chapterId = confirmed.operations[0]?.result?.entityId;
+    const read = await callTool("read_chapters", { chapterIds: [chapterId], include: "content" }, conversationId);
+    expect(read.result.data).toMatchObject({ chapters: [{ chapterId, chapterType: "番外", content: "夜深。\n\n\n灯灭。" }] });
+  });
 
   it("未开启任何写入开关时两个交互工具都不可用", async () => {
     const withoutConversation = await callTool("propose_write_plan", { aiSummary: "x", operations: [{ opType: "create_task", taskType: "structure" }] });

@@ -4087,7 +4087,13 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     data(response, aiWritePlanManager.getPlanDetail(request.params.planId, request.params.workId, planViewer()));
   });
   app.post("/api/works/:workId/ai/write-plans/:planId/confirm", async (request, response) => {
-    data(response, await aiWritePlanManager.confirmPlan(request.params.planId, request.params.workId, planViewer()));
+    const plan = await aiWritePlanManager.confirmPlan(request.params.planId, request.params.workId, planViewer());
+    for (const operation of plan.operations) {
+      if (operation.entityType === "chapter" && operation.result?.entityId) {
+        publishEditorChange(request.params.workId, operation.result.entityId);
+      }
+    }
+    data(response, plan);
   });
   app.post("/api/works/:workId/ai/write-plans/:planId/reject", (request, response) => {
     data(response, aiWritePlanManager.rejectPlan(request.params.planId, request.params.workId, planViewer()));

@@ -265,6 +265,7 @@ describe("AiWritePlanManager 工具开关与审批流水线", () => {
       timeline: false,
       relationships: false,
       outlines: false,
+      prose: false,
       annotations: false,
       analysis_tasks: false,
       ask_user_questions: false
@@ -369,6 +370,61 @@ describe("AiWritePlanManager 工具开关与审批流水线", () => {
     expect(after.status).toBe("invalidated");
     expect(after.invalidReason).toContain("已发生变化");
     expect((await runtime.store.getSetting(String(setting.id))).title).toBe("人工改法");
+  });
+
+  it("正文审批拒绝越权、跨作品、删除、清空和非唯一替换，确认时重新校验版本与开关", async () => {
+    const { work, volume, chapter } = await seedChapter(runtime, "相同。相同。");
+    const other = await seedChapter(runtime);
+    const workId = String(work.id);
+    const base = { workId, conversationId: null, initiator: null, conversationOwnerUserId: null, aiSummary: "正文编辑" };
+    const edit = { opType: "update_entry", entityType: "chapter", entityId: chapter.id, input: { action: "append_str", text: "续文" } };
+    const create = { opType: "create_entry", entityType: "chapter", input: { title: "序", volumeId: volume.id, chapterType: "正文", content: "开始" } };
+    const submit = (...operations: unknown[]) => manager.createWritePlan({ ...base, operations });
+    expect(() => submit(edit)).toThrow(/正文编辑/);
+    enableTools(workId, ["prose"]);
+    expect(() => manager.createWritePlan({ ...base, conversationOwnerUserId: "outsider", operations: [edit] }))
+      .toThrow(/编辑权限/);
+    expect(() => submit({ ...edit, entityId: other.chapter.id })).toThrow(AppError);
+    expect(() => submit({ ...create, input: { ...create.input, volumeId: other.volume.id } })).toThrow(AppError);
+    expect(() => submit({ ...create, input: { ...create.input, volumeId: undefined } })).toThrow(AppError);
+    expect(() => submit({ ...create, input: { ...create.input, chapterType: undefined } })).toThrow(AppError);
+    expect(() => submit({ ...edit, opType: "delete_entry" })).toThrow(AppError);
+    for (const input of [
+      { action: "replace_str", oldStr: "相同。", newStr: "新" },
+      { action: "replace_str", oldStr: "不存在", newStr: "新" },
+      { action: "replace_str", oldStr: chapter.content, newStr: " " },
+      { action: "append_str", text: "" },
+      { action: "append_str", text: "x".repeat(2_000_000) },
+      { action: "delete" }, { content: "" }, { restoreVersionNo: 1 }
+    ]) expect(() => submit({ ...edit, input })).toThrow(AppError);
+    const stale = submit(create, edit);
+    runtime.store.saveChapter(String(chapter.id), { content: "手工修改" });
+    await expect(manager.confirmPlan(stale.id, workId, null)).rejects.toMatchObject({ code: "AI_PLAN_INVALIDATED" });
+    expect(runtime.store.listVolumeChapters(String(volume.id))).toHaveLength(1);
+    const disabled = submit(edit);
+    manager.updateToolSettings(workId, { prose: false }, null);
+    await expect(manager.confirmPlan(disabled.id, workId, null)).rejects.toMatchObject({ code: "AI_PLAN_INVALIDATED" });
+    expect(runtime.store.getChapter(String(chapter.id)).content).toBe("手工修改");
+  });
+
+  it("追加正文保留原有空行和缩进，空章不加前缀，并支持直接拼接", async () => {
+    const { work, volume } = await seedChapter(runtime);
+    const workId = String(work.id);
+    enableTools(workId, ["prose"]);
+    for (const [content, blankLine, expected] of [
+      ["", true, "  续文"],
+      ["开头\n", true, "开头\n\n  续文"],
+      ["开头\n\n", true, "开头\n\n  续文"],
+      ["开头", false, "开头  续文"]
+    ] as const) {
+      const chapter = runtime.store.createChapter(workId, { volumeId: String(volume.id), title: "续写", content });
+      const plan = manager.createWritePlan({
+        workId, conversationId: null, initiator: null, conversationOwnerUserId: null, aiSummary: "追加",
+        operations: [{ opType: "update_entry", entityType: "chapter", entityId: chapter.id, input: { action: "append_str", text: "  续文", blankLine } }]
+      });
+      await manager.confirmPlan(plan.id, workId, null);
+      expect(runtime.store.getChapter(String(chapter.id)).content).toBe(expected);
+    }
   });
 
   it("正文版本或关联对象变化会让批注计划失效", async () => {

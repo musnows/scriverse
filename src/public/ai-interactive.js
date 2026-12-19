@@ -8,7 +8,7 @@ export const INTERACTIVE_AI_TOOL_NAMES = {
 };
 
 export const INTERACTIVE_AI_TOOL_DESCRIPTIONS = {
-  propose_write_plan: "AI 只提交修改计划：系统按当前数据库生成字段级明细，作者确认后才会原子执行；任何情况下都不能删除条目或改写正文。",
+  propose_write_plan: "AI 只提交修改计划：系统按当前数据库生成字段级明细，作者确认后才会原子执行；开启正文编辑后可新建、替换或追加正文，不能删除章节或条目。",
   ask_user_question: "一次调用可提出 1-5 个问题，每题附带 2-6 个预设选项；作者一次提交全部回答前 AI 必须等待，不能编造答案。"
 };
 
@@ -21,6 +21,7 @@ export const AI_WRITE_TOOLS_META = [
   { id: "timeline", label: "时间线", description: "允许 AI 创建或编辑时间轴轨道与事件（不能删除）。" },
   { id: "relationships", label: "人物关系", description: "允许 AI 创建或编辑人物关系（不能删除）。" },
   { id: "outlines", label: "大纲/伏笔", description: "允许 AI 编辑章节大纲与创建或编辑伏笔（不能删除）。" },
+  { id: "prose", label: "正文编辑", description: "允许 AI 在指定分卷新建章节、精确替换原文或在章末追加内容，追加时默认空一行。" },
   { id: "annotations", label: "正文评论/待办", description: "允许 AI 在正文指定位置添加评论或待办批注，不改动正文本身。" },
   { id: "analysis_tasks", label: "分析任务", description: "允许 AI 触发既有类型的分析任务进入现有队列。" },
   { id: "ask_user_questions", label: "用户提问", description: "允许 AI 通过 AskUserQuestions 向你批量提出单选问题。" }
