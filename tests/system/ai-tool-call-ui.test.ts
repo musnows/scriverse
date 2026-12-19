@@ -103,6 +103,9 @@ describe("AI 工具调用记录界面", () => {
     expect(styles).toContain("padding: 12px 44px 12px 12px;");
     expect(page).toContain("feature=ai-write-card-actions-compact-v1");
     expect(page).toContain("feature=ai-write-plan-actions-footer-v1");
+    expect(page).toContain("feature=ai-plan-mobile-diff-v1");
+    expect(styles).toContain(".ai-field-diff-table { width: 100%; min-width: 0;");
+    expect(styles).not.toContain(".ai-field-diff-table { table-layout: auto; }");
     expect(page).toContain("feature=ai-question-actions-footer-v1");
     expect(page).toContain("feature=ai-question-option-supplement-v1");
     expect(page).toContain("feature=ai-question-selection-highlight-v1");
