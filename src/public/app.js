@@ -331,7 +331,7 @@ let readingReturnRoute = null;
 let readingPreviousFocus = null;
 let readingPositionSaveTimer = null;
 let readingResizeFrame = null;
-const readingVolumeDirectoryConcurrency = 4;
+const volumeChapterPageSize = 20;
 
 let timelineMultiSelectEnabled = false;
 let timelineActiveTrackId = null;
@@ -6504,6 +6504,11 @@ function updateAiMentionMenu() {
     prompt.setAttribute("aria-expanded", "true");
     return;
   }
+  if (state.work && !hasCompleteDirectory() && !completeDirectoryRequest) {
+    void ensureCompleteDirectory().then((loaded) => {
+      if (loaded && aiMentionMatch) updateAiMentionMenu();
+    });
+  }
   const chapters = state.work?.volumes.flatMap((volume) => volume.chapters.map((chapter) => ({
     ...chapter,
     volumeTitle: volume.title
@@ -8164,27 +8169,26 @@ async function persistChapter({ automatic = false } = {}) {
   }
   setSaveState(automatic ? "自动保存中" : "保存中", true);
   const workId = state.work.id;
-  const request = (async () => {
-    const chapter = await api(`/api/chapters/${draft.chapterId}`, {
-      method: "PATCH",
-      body: { title: draft.title, content: draft.content, lineIds: draft.lineIds, source: automatic ? "auto" : "manual" }
-    });
-    const work = await api(`/api/works/${workId}`);
-    return { chapter, work };
-  })();
+  const request = api(`/api/chapters/${draft.chapterId}`, {
+    method: "PATCH",
+    body: { title: draft.title, content: draft.content, lineIds: draft.lineIds, source: automatic ? "auto" : "manual" }
+  });
   chapterSaveInFlight = request;
   try {
     const saved = await request;
-    if (state.work?.id !== workId || state.chapter?.id !== draft.chapterId) return saved.chapter;
-    state.chapter = saved.chapter;
-    chapterContentReadyId = saved.chapter.id;
-    state.work = saved.work;
+    if (state.work?.id !== workId || state.chapter?.id !== draft.chapterId) return saved;
+    const previousCount = Number(state.chapter.wordCount ?? 0);
+    state.chapter = saved;
+    chapterContentReadyId = saved.id;
+    state.work.wordCount = Number(state.work.wordCount ?? 0) + Number(saved.wordCount ?? 0) - previousCount;
+    mergeChapterDirectoryEntry(saved);
+    $("#work-meta").textContent = `${state.work.title}${state.work.author ? ` · ${state.work.author}` : ""} · ${Number(state.work.wordCount).toLocaleString("zh-CN")} 字`;
     resetChapterDraftLineIds(state.chapter);
     lastSavedChapterSnapshot = draft;
     renderTree();
     updateChapterStats();
     try {
-      await loadChapterAnnotationCounts(saved.chapter.id);
+      await loadChapterAnnotationCounts(saved.id);
     } catch (error) {
       toast("正文评论位置已更新，但评论数量刷新失败，请稍后重试", "error");
     }
@@ -9501,6 +9505,7 @@ async function refreshWorkAfterGlobalReplace(route, result) {
     return {
       ...volume,
       chapterCount: resolveGlobalReplaceChapterCount(volume, previousVolume),
+      nextChapterPage: refreshPlan.proseChanged ? null : previousVolume?.nextChapterPage,
       chapters: refreshPlan.proseChanged
         ? []
         : Array.isArray(previousVolume?.chapters)
@@ -9971,6 +9976,7 @@ async function selectWork(workId, preferredChapterId = null) {
   const discarding = state.work?.id !== workId && state.dirty;
   if (discarding && !(await confirmDiscardChanges())) return false;
   const selectionGeneration = ++workSelectionRequestGeneration;
+  workDirectoryRevision += 1;
   invalidateAiConversationNavigation(state.work?.id === workId ? "已重新载入作品" : "已切换作品");
   if (state.work?.id === workId) {
     workScopedUiGeneration += 1;
@@ -10005,7 +10011,6 @@ async function selectWork(workId, preferredChapterId = null) {
   $("#work-meta").textContent = `${state.work.title}${state.work.author ? ` · ${state.work.author}` : ""} · ${Number(state.work.wordCount ?? 0).toLocaleString("zh-CN")} 字`;
   $("#top-search-button").disabled = !canReadAggregateContent();
   renderTree();
-  void loadAllVolumeChapters(nextWork.id);
   if (state.module === "editor" && preferredChapterId) await selectChapter(preferredChapterId);
   else if (state.module === "editor" && canReadModule("editor")) showWelcome(true);
   else if (!canReadModule(state.module)) showWelcome(true);
@@ -10013,10 +10018,23 @@ async function selectWork(workId, preferredChapterId = null) {
   return true;
 }
 
-async function loadVolumeChapters(volumeId) {
-  if (!state.work || loadedVolumeChapterIds.has(volumeId)) return;
+async function loadVolumeChapters(volumeId, { more = false, complete = false } = {}) {
+  const volume = state.work?.volumes.find((item) => item.id === volumeId);
+  if (!volume || loadedVolumeChapterIds.has(volumeId)) return;
+  if (!complete && !more && volume.nextChapterPage) return;
+  if (more && !volume.nextChapterPage) return;
+  if (!volume.nextChapterPage && (volume.chapters.length === volume.chapterCount || volume.chapterCount === undefined)) {
+    loadedVolumeChapterIds.add(volumeId);
+    return;
+  }
   const existingRequest = volumeChapterRequests.get(volumeId);
-  if (existingRequest) return existingRequest;
+  if (existingRequest) {
+    await existingRequest;
+    if (complete && volume.nextChapterPage && state.work?.volumes.includes(volume)) {
+      await loadVolumeChapters(volumeId, { complete: true });
+    }
+    return;
+  }
   const workId = state.work.id;
   const generation = workScopedUiGeneration;
   const directoryRevision = workDirectoryRevision;
@@ -10024,13 +10042,25 @@ async function loadVolumeChapters(volumeId) {
   renderTree([volumeId]);
   const request = (async () => {
     try {
-      const chapters = await apiAllPages(`/api/volumes/${encodeURIComponent(volumeId)}/chapters`);
+      const path = `/api/volumes/${encodeURIComponent(volumeId)}/chapters`;
+      const page = complete
+        ? { items: await api(path), nextPage: null }
+        : await apiPage(path, volume.nextChapterPage ?? 1, volumeChapterPageSize);
       if (state.work?.id !== workId || generation !== workScopedUiGeneration || directoryRevision !== workDirectoryRevision) return;
-      const volume = state.work.volumes.find((item) => item.id === volumeId);
-      if (!volume) return;
-      volume.chapters = chapters;
-      volume.chapterCount = chapters.length;
-      loadedVolumeChapterIds.add(volumeId);
+      if (!state.work.volumes.includes(volume)) return;
+      const entries = new Map(volume.chapters.map((chapter) => [chapter.id, chapter]));
+      for (const chapter of page.items) {
+        const previous = entries.get(chapter.id);
+        if (!previous || previous.versionNo <= chapter.versionNo) entries.set(chapter.id, chapter);
+      }
+      volume.nextChapterPage = page.nextPage;
+      volume.chapters = page.nextPage || more
+        ? [...entries.values()].sort((a, b) => a.sortOrder - b.sortOrder)
+        : page.items.map((chapter) => entries.get(chapter.id));
+      if (!page.nextPage) {
+        volume.chapterCount = volume.chapters.length;
+        loadedVolumeChapterIds.add(volumeId);
+      }
     } catch (error) {
       if (state.work?.id === workId && generation === workScopedUiGeneration && directoryRevision === workDirectoryRevision) {
         toast(`加载分卷章节失败：${error.message}`, "error");
@@ -10039,7 +10069,7 @@ async function loadVolumeChapters(volumeId) {
       if (volumeChapterRequests.get(volumeId) === request) {
         volumeChapterLoadingIds.delete(volumeId);
         volumeChapterRequests.delete(volumeId);
-        if (state.work?.id === workId && generation === workScopedUiGeneration && directoryRevision === workDirectoryRevision) renderTree([volumeId]);
+        if (state.work?.id === workId && generation === workScopedUiGeneration) renderTree([volumeId]);
       }
     }
   })();
@@ -10047,15 +10077,25 @@ async function loadVolumeChapters(volumeId) {
   return request;
 }
 
-async function loadAllVolumeChapters(workId) {
-  const generation = workScopedUiGeneration;
-  const volumeIds = state.work?.id === workId ? state.work.volumes.map((volume) => volume.id) : [];
-  for (let index = 0; index < volumeIds.length; index += readingVolumeDirectoryConcurrency) {
-    const batch = volumeIds.slice(index, index + readingVolumeDirectoryConcurrency);
-    await Promise.all(batch.map(async (volumeId) => {
-      if (state.work?.id !== workId || generation !== workScopedUiGeneration) return;
-      await loadVolumeChapters(volumeId);
-    }));
+function hasCompleteDirectory() {
+  return state.work?.volumes.every((volume) => !volume.nextChapterPage && volume.chapters.length === (volume.chapterCount ?? volume.chapters.length));
+}
+
+let completeDirectoryRequest = null;
+async function ensureCompleteDirectory() {
+  if (!state.work) return false;
+  if (hasCompleteDirectory()) return true;
+  const work = state.work;
+  if (completeDirectoryRequest?.work === work) return completeDirectoryRequest.promise;
+  const promise = reloadWorkDirectory(work.id).then(Boolean).catch((error) => {
+    if (state.work === work) toast(error.message, "error");
+    return false;
+  });
+  completeDirectoryRequest = { work, promise };
+  try {
+    return await promise;
+  } finally {
+    if (completeDirectoryRequest?.promise === promise) completeDirectoryRequest = null;
   }
 }
 
@@ -10130,19 +10170,24 @@ function renderTree(volumeIds = null) {
   const markup = volumes.map((volume) => {
     const collapsed = state.collapsedVolumeIds.has(volume.id);
     const chapters = Array.isArray(volume.chapters) ? volume.chapters : [];
+    const loading = volumeChapterLoadingIds.has(volume.id);
     const chapterContent = collapsed
       ? ""
-      : volumeChapterLoadingIds.has(volume.id)
-        ? '<p class="entity-history-empty">正在加载章节……</p>'
-        : !loadedVolumeChapterIds.has(volume.id)
-          ? '<p class="entity-history-empty">展开后加载章节。</p>'
+      : !chapters.length && !volume.chapterCount
+        ? '<p class="entity-history-empty">本卷还没有章节。</p>'
+        : loading && !chapters.length
+          ? '<p class="entity-history-empty">正在加载章节……</p>'
           : chapters.length
             ? chapters.map((chapter) => `
         <button class="chapter-node ${state.chapter?.id === chapter.id ? "active" : ""}" type="button" data-chapter-id="${esc(chapter.id)}" draggable="false" title="点击打开章节${proseEditable ? "；拖动左侧手柄排序；Alt+方向键排序，Alt+Shift+方向键跨卷" : ""}">
           <span>${esc(chapter.title)}</span><span class="chapter-node-meta">${chapter.chapterType && chapter.chapterType !== "正文" ? `<em class="chapter-type-badge">${esc(chapter.chapterType)}</em>` : ""}<small>${Number(chapter.wordCount ?? 0).toLocaleString("zh-CN")}</small></span>
           ${proseEditable ? '<span class="chapter-drag-handle" draggable="true" aria-hidden="true" title="拖动排序"><svg viewBox="0 0 12 18" focusable="false"><path d="M4 4h.01M8 4h.01M4 9h.01M8 9h.01M4 14h.01M8 14h.01"></path></svg></span>' : ""}
         </button>`).join("")
-            : '<p class="entity-history-empty">本卷还没有章节。</p>';
+            : "";
+    const hasMore = volume.nextChapterPage || (volume.chapterCount > chapters.length && !loadedVolumeChapterIds.has(volume.id));
+    const pageButton = !collapsed && (loading ? chapters.length > 0 : hasMore)
+      ? `<button type="button" class="ghost-button" data-volume-more="${esc(volume.id)}" ${loading ? "disabled" : ""}>${loading ? "正在加载章节……" : volume.nextChapterPage ? "加载更多章节" : "加载章节"}</button>`
+      : "";
     return `
     <div class="volume-node ${collapsed ? "is-collapsed" : ""}" data-volume-id="${esc(volume.id)}">
       <div class="volume-title">
@@ -10151,7 +10196,7 @@ function renderTree(volumeIds = null) {
         ${proseEditable ? `<button class="add-button chapter-add-button" type="button" data-new-chapter-volume="${esc(volume.id)}" aria-label="在“${esc(volume.title)}”中新建章节" title="在“${esc(volume.title)}”中新建章节">+</button>` : ""}
       </div>
       <div class="volume-chapters">
-      ${chapterContent}
+      ${chapterContent}${pageButton}
       </div>
     </div>`;
   });
@@ -10168,6 +10213,18 @@ function renderTree(volumeIds = null) {
     roots.push(tree);
   }
   const renderedNodes = (selector) => roots.flatMap((root) => Array.from(root.querySelectorAll(selector)));
+  renderedNodes("[data-volume-more]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const id = button.dataset.volumeMore;
+      const volume = state.work.volumes.find((item) => item.id === id);
+      const previous = new Set(volume.chapters.map((chapter) => chapter.id));
+      await loadVolumeChapters(id, { more: Boolean(volume.nextChapterPage) });
+      if (!state.work?.volumes.includes(volume) || state.collapsedVolumeIds.has(id)) return;
+      const first = volume.chapters.find((chapter) => !previous.has(chapter.id));
+      const selector = first ? `[data-chapter-id="${CSS.escape(first.id)}"]` : `[data-volume-more="${CSS.escape(id)}"]`;
+      tree.querySelector(selector)?.focus();
+    });
+  });
   renderedNodes("[data-volume-toggle]").forEach((button) => {
     button.addEventListener("click", () => {
       const volumeId = button.dataset.volumeToggle;
@@ -10264,6 +10321,8 @@ function renderTree(volumeIds = null) {
         const after = button.classList.contains("drop-after");
         button.classList.remove("is-drag-over", "drop-after");
         if (!chapterId || !target || chapterId === button.dataset.chapterId) return;
+        await loadVolumeChapters(target.volume.id, { complete: true });
+        if (!state.work?.volumes.includes(target.volume) || !loadedVolumeChapterIds.has(target.volume.id)) return;
         const targetChapters = target.volume.chapters.filter((chapter) => chapter.id !== chapterId);
         const targetIndex = targetChapters.findIndex((chapter) => chapter.id === button.dataset.chapterId);
         await moveChapterInTree(chapterId, target.volume.id, Math.max(0, targetIndex + (after ? 1 : 0)));
@@ -10320,8 +10379,8 @@ function updateChapterBatchControls() {
     : renumbering ? "重排所选章节" : "应用到所选章节";
 }
 
-function openChapterBatchDialog() {
-  if (!state.work || !canEditProse()) return;
+async function openChapterBatchDialog() {
+  if (!state.work || !canEditProse() || !await ensureCompleteDirectory()) return;
   chapterBatchSelectedIds.clear();
   $("#chapter-batch-search").value = "";
   renderChapterBatchDialog();
@@ -10427,7 +10486,7 @@ async function moveChapterInTree(chapterId, volumeId, sortOrder) {
   const volumeIds = [...new Set([location.volume.id, volumeId])];
   chapterMovePending = true;
   try {
-    await Promise.all(volumeIds.map((id) => loadVolumeChapters(id)));
+    await Promise.all(volumeIds.map((id) => loadVolumeChapters(id, { complete: true })));
     if (state.work?.id !== workId || generation !== workScopedUiGeneration) return;
     if (volumeIds.some((id) => !loadedVolumeChapterIds.has(id))) return;
     const moved = await api(`/api/chapters/${encodeURIComponent(chapterId)}/move`, {
@@ -10455,6 +10514,10 @@ async function moveChapterInTree(chapterId, volumeId, sortOrder) {
 }
 
 async function moveChapterByKeyboard(chapterId, direction, crossVolume) {
+  const source = findChapterLocation(chapterId)?.volume;
+  if (!source) return;
+  await loadVolumeChapters(source.id, { complete: true });
+  if (!state.work?.volumes.includes(source) || !loadedVolumeChapterIds.has(source.id)) return;
   const location = findChapterLocation(chapterId);
   if (!location || !state.work) return;
   if (crossVolume) {
@@ -10464,7 +10527,7 @@ async function moveChapterByKeyboard(chapterId, direction, crossVolume) {
     return;
   }
   const targetIndex = location.chapterIndex + direction;
-  if (targetIndex < 0 || targetIndex >= location.volume.chapters.length) return toast("已经是本卷首章或末章");
+  if (targetIndex < 0 || targetIndex >= (location.volume.chapterCount ?? location.volume.chapters.length)) return toast("已经是本卷首章或末章");
   await moveChapterInTree(chapterId, location.volume.id, targetIndex);
 }
 
@@ -10498,9 +10561,7 @@ function openChapterTypeMenu(chapterId, clientX, clientY) {
 
 async function deleteChapter(chapterId) {
   if (!state.work || !canEditProse()) return toast("当前权限不能删除正文", "error");
-  const chaptersBeforeDelete = state.work.volumes.flatMap((volume) => volume.chapters);
-  const chapterIndex = chaptersBeforeDelete.findIndex((chapter) => chapter.id === chapterId);
-  const chapter = chaptersBeforeDelete[chapterIndex];
+  const chapter = directoryChapterEntry(chapterId);
   if (!chapter) return toast("章节不存在或已被删除", "error");
   const deletingCurrentChapter = state.chapter?.id === chapterId;
   if (deletingCurrentChapter) cancelChapterAutoSave();
@@ -10535,7 +10596,10 @@ async function deleteChapter(chapterId) {
       lastSavedChapterSnapshot = null;
       setSaveState("已删除");
       const remainingChapters = state.work.volumes.flatMap((volume) => volume.chapters);
-      const nextChapter = remainingChapters[Math.min(Math.max(chapterIndex, 0), remainingChapters.length - 1)];
+      const volumeIndex = state.work.volumes.findIndex((volume) => volume.id === chapter.volumeId);
+      const chapterIndex = state.work.volumes.slice(0, volumeIndex).reduce((total, volume) => total + volume.chapters.length, 0)
+        + (state.work.volumes[volumeIndex]?.chapters.filter((entry) => entry.sortOrder < chapter.sortOrder).length ?? 0);
+      const nextChapter = remainingChapters[Math.min(chapterIndex, remainingChapters.length - 1)];
       if (nextChapter) await selectChapter(nextChapter.id);
       else showWelcome(true);
     } else {
@@ -10863,6 +10927,7 @@ async function selectChapter(chapterId, { editMode = false } = {}) {
   if (!chapterRequestStillCurrent(workId, selectionGeneration, selectionRequestId)) return false;
   if (String(selectedChapter?.id ?? "") !== String(chapterId) || String(selectedChapter?.workId ?? "") !== String(workId)) return false;
   presentChapter(selectedChapter, { editMode, contentReady: true, syncRoute: false });
+  void loadVolumeChapters(selectedChapter.volumeId);
   syncChapterTreeSelection();
   void loadChapterAnnotationCounts(state.chapter.id).catch(() => {
     if (String(state.chapter?.id ?? "") === String(chapterId)) toast("正文评论数量读取失败，请稍后重试", "error");
@@ -11270,7 +11335,7 @@ async function openReadingPreview({ chapterId = null, volumeId = null, restorePo
   if (!state.work) return toast("请先打开一部作品", "error");
   if (!canReadModule("editor")) return toast("当前账户没有正文读取权限", "error");
   const workId = state.work.id;
-  await loadAllVolumeChapters(workId);
+  if (!await ensureCompleteDirectory()) return false;
   if (state.work?.id !== workId) return false;
   readingSequence = buildReadingChapterSequence(state.work);
   if (!readingSequence.length) {
@@ -11451,7 +11516,10 @@ async function showModule(module) {
   if (module === "editor") {
     if (state.chapter) await selectChapter(state.chapter.id);
     else {
-      const first = state.work.volumes.flatMap((volume) => volume.chapters)[0];
+      const volume = state.work.volumes.find((item) => (item.chapterCount ?? item.chapters.length) > 0);
+      if (volume) await loadVolumeChapters(volume.id);
+      if (navigationToken !== pageNavigationToken || !state.work) return;
+      const first = volume?.chapters[0];
       if (first) await selectChapter(first.id);
       else showWelcome(true);
     }
@@ -18606,6 +18674,7 @@ async function showCharacterHistory() {
 }
 
 async function openCharacterEditor(item = null, { readOnly = false } = {}) {
+  if (!await ensureCompleteDirectory()) return;
   entityEditorReadOnly = readOnly;
   [state.races, state.organizations] = await Promise.all([
     canReadModule("races") ? api(`/api/works/${state.work.id}/races`) : Promise.resolve([]),
@@ -19115,7 +19184,8 @@ function readForeshadowOccurrences(item) {
   });
 }
 
-function openForeshadowDialog(item) {
+async function openForeshadowDialog(item) {
+  if (!await ensureCompleteDirectory()) return;
   const chapters = state.work.volumes.flatMap((volume) => volume.chapters.map((chapter) => [chapter.id, `${volume.title} / ${chapter.title}`]));
   if (!chapters.length) return toast("请先创建章节", "error");
   const options = [["", "暂不关联"], ...chapters];
@@ -19184,6 +19254,7 @@ function openReviewDialog() {
 }
 
 async function openTaskDialog() {
+  if (!await ensureCompleteDirectory()) return;
   const chapterOptions = state.work.volumes.flatMap((volume) => volume.chapters.map((chapter) => ({
     id: String(chapter.id),
     title: String(chapter.title),

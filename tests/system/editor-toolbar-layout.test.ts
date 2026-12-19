@@ -50,7 +50,7 @@ describe("编辑器工具栏布局", () => {
     expect(application.text).toContain("function revealChapterLines(startLine, endLine)");
     expect(application.text).toContain("revealChapterLines(annotation.startLine, annotation.endLine);");
     expect(application.text).toContain("/annotation-counts");
-    expect(application.text).toContain("await loadChapterAnnotationCounts(saved.chapter.id);");
+    expect(application.text).toContain("await loadChapterAnnotationCounts(saved.id);");
     expect(application.text).toContain("reconcileChapterLineIdDraft(");
     expect(application.text).toContain("remapChapterLineCounts(beforeLineIds, lineIds, chapterAnnotationCounts)");
     expect(application.text).toContain("remapChapterLineCounts(savedLineIds, draftLineIds, savedCounts)");

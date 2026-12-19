@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 describe("作品工作台按需加载", () => {
-  it("打开作品时先加载折叠分卷，再异步加载章节目录", async () => {
+  it("打开作品时仅加载折叠分卷，展开后按需请求章节", async () => {
     const application = await readFile(join(process.cwd(), "src/public/app.js"), "utf8");
     const selectWorkSource = application.slice(
       application.indexOf("async function selectWork(workId, preferredChapterId = null)"),
@@ -15,7 +15,9 @@ describe("作品工作台按需加载", () => {
     expect(selectWorkSource).toContain('if (state.work?.id !== nextWork.id) resetWorkScopedUiCaches();\n  showSystemStatus();');
     expect(selectWorkSource).not.toContain('if (discarding) setSaveState("就绪");');
     expect(selectWorkSource).not.toContain('setSaveState("就绪")');
-    expect(selectWorkSource).toContain("void loadAllVolumeChapters(nextWork.id)");
+    expect(selectWorkSource).not.toContain("loadAllVolumeChapters");
+    expect(selectWorkSource).not.toContain("loadVolumeChapters(");
+    expect(await readFile("src/public/index.html", "utf8")).toContain("feature=directory-on-demand-v2");
     expect(selectWorkSource).not.toContain("await selectChapter(targetChapter.id)");
     expect(selectWorkSource).not.toContain("await loadModels()");
     expect(selectWorkSource).not.toContain("await loadAiReferences()");
@@ -53,7 +55,8 @@ describe("作品工作台按需加载", () => {
     expect(refreshSource).not.toContain("state.collapsedVolumeIds = new Set(state.work.volumes.map((volume) => volume.id));");
     expect(chapterLoadingSource).toContain("volumeChapterRequests.get(volumeId) === request");
     expect(chapterLoadingSource).toContain("const generation = workScopedUiGeneration;");
-    expect(chapterLoadingSource).toContain('await apiAllPages(`/api/volumes/${encodeURIComponent(volumeId)}/chapters`)');
+    expect(chapterLoadingSource).toContain("await apiPage(path, volume.nextChapterPage ?? 1, volumeChapterPageSize)");
+    expect(chapterLoadingSource).not.toContain("apiAllPages");
   });
 
   it("子模块和创作助手资源只在首次使用时加载", async () => {

@@ -31,7 +31,7 @@ describe("阅读深链首屏请求并发", () => {
     expect(themeInit).toContain('.catch((error) => ({ error }))');
   });
 
-  it("复用首屏请求并并行加载全部分卷目录", async () => {
+  it("复用首屏请求并避免预加载所有分卷", async () => {
     const application = await readFile(join(process.cwd(), "src/public/app.js"), "utf8");
     const workLoading = application.slice(
       application.indexOf("async function selectWork(workId, preferredChapterId = null)"),
@@ -43,8 +43,7 @@ describe("阅读深链首屏请求并发", () => {
     );
 
     expect(workLoading).toContain("const prefetchedWork = initialWorkDetail?.id === workId ? initialWorkDetail : null;");
-    expect(workLoading).toContain("const batch = volumeIds.slice(index, index + readingVolumeDirectoryConcurrency);");
-    expect(workLoading).toContain("await Promise.all(batch.map(async (volumeId) => {");
+    expect(workLoading).not.toContain("loadAllVolumeChapters");
     expect(chapterLoading).toContain("const prefetchedResult = initialRequest ? await initialRequest : null;");
     expect(chapterLoading).toContain('prefetchedResult?.chapter ?? await api(`/api/chapters/${encodeURIComponent(target.id)}`');
   });
