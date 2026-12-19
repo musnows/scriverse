@@ -3261,7 +3261,7 @@ export class Store {
     insertAfterChapterId?: string;
     insertBeforeChapterId?: string;
     numberTitle?: boolean;
-  }): Record<string, unknown> {
+  }, source = "manual", sourceRef: string | null = null): Record<string, unknown> {
     return this.db.transaction(() => {
       if (input.insertAfterChapterId && input.insertBeforeChapterId) {
         throw new AppError(400, "CHAPTER_INSERT_ANCHOR_CONFLICT", "不能同时指定章节前后插入位置");
@@ -3317,8 +3317,8 @@ export class Store {
         title,
         input.content ?? "",
         sortOrder,
-        "manual",
-        null,
+        source,
+        sourceRef,
         input.chapterType ?? "正文"
       );
       if (numberingUpdates.length) {
