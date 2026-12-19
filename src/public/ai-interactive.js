@@ -8,7 +8,7 @@ export const INTERACTIVE_AI_TOOL_NAMES = {
 };
 
 export const INTERACTIVE_AI_TOOL_DESCRIPTIONS = {
-  propose_write_plan: "AI 只提交修改计划：系统按当前数据库生成字段级明细，作者确认后才会原子执行；任何情况下都不能删除条目或改写正文。",
+  propose_write_plan: "AI 只提交修改计划：系统按当前数据库生成字段级明细，作者确认后才会原子执行；开启正文编辑后可新建、替换或追加正文，不能删除章节或条目。",
   ask_user_question: "一次调用可提出 1-5 个问题，每题附带 2-6 个预设选项；作者一次提交全部回答前 AI 必须等待，不能编造答案。"
 };
 
@@ -21,6 +21,7 @@ export const AI_WRITE_TOOLS_META = [
   { id: "timeline", label: "时间线", description: "允许 AI 创建或编辑时间轴轨道与事件（不能删除）。" },
   { id: "relationships", label: "人物关系", description: "允许 AI 创建或编辑人物关系（不能删除）。" },
   { id: "outlines", label: "大纲/伏笔", description: "允许 AI 编辑章节大纲与创建或编辑伏笔（不能删除）。" },
+  { id: "prose", label: "正文编辑", description: "允许 AI 在指定分卷新建章节、精确替换原文或在章末追加内容，追加时默认空一行。" },
   { id: "annotations", label: "正文评论/待办", description: "允许 AI 在正文指定位置添加评论或待办批注，不改动正文本身。" },
   { id: "analysis_tasks", label: "分析任务", description: "允许 AI 触发既有类型的分析任务进入现有队列。" },
   { id: "ask_user_questions", label: "用户提问", description: "允许 AI 通过 AskUserQuestions 向你批量提出单选问题。" }
@@ -463,6 +464,50 @@ function fieldDiffRows(operation) {
     </tr>`).join("")}</tbody></table>`;
 }
 
+function highlightedText(text, ranges = []) {
+  let html = "";
+  let offset = 0;
+  for (const [start, end] of ranges) {
+    html += esc(text.slice(offset, start)) + "<mark>" + esc(text.slice(start, end)) + "</mark>";
+    offset = end;
+  }
+  return html + esc(text.slice(offset));
+}
+
+function chapterHunkMarkup(hunk) {
+  let oldLine = hunk.oldStart;
+  let newLine = hunk.newStart;
+  const rows = hunk.lines.map((line, index) => {
+    const marker = line[0];
+    const type = marker === "+" ? "added" : marker === "-" ? "deleted" : "equal";
+    const number = marker === "-" ? oldLine : newLine;
+    if (marker !== "+") oldLine += 1;
+    if (marker !== "-") newLine += 1;
+    return `<div class="chapter-diff-row is-${type}"><span class="chapter-diff-line-number">${number}</span><span class="chapter-diff-marker">${esc(marker)}</span><code>${highlightedText(line.slice(1), hunk.highlights?.[index])}</code></div>`;
+  });
+  const range = `@@ -${hunk.oldLines ? hunk.oldStart : 0},${hunk.oldLines} +${hunk.newLines ? hunk.newStart : 0},${hunk.newLines} @@`;
+  return `<div class="ai-diff-hunk"><div class="ai-diff-range" tabindex="-1">${esc(range)}</div>${rows.join("")}</div>`;
+}
+
+function chapterDiffSection(operation, group) {
+  const diff = operation.chapterDiff;
+  const metadata = operation.fields.filter((field) => field.key === "volumeId" || field.key === "chapterType");
+  const labels = metadata.map((field) => field.after);
+  if (operation.targetVersionNo) labels.push(`v${operation.targetVersionNo}`);
+  const actions = group.map((item) => item.opType === "create_entry" ? "新增章节" : item.fields[0]?.label ?? item.opTypeLabel);
+  labels.push(...new Set(actions));
+  const changes = diff.hunks.length
+    ? diff.hunks.map(chapterHunkMarkup).join("")
+    : '<p class="usage-measurement-note">合并各项操作后正文没有变化。</p>';
+  return `<section class="ai-chapter-patch">
+    <header><div><h4>${esc(operation.title)}</h4><span>${esc(labels.join(" · "))}</span></div>
+      <div class="ai-diff-counts"><strong aria-label="新增 ${diff.added} 行">+${diff.added}</strong><strong aria-label="删除 ${diff.removed} 行">-${diff.removed}</strong></div>
+    </header>
+    ${changes}
+    ${group.some((item) => item.result) ? `<details class="ai-diff-audit"><summary>执行结果与审计记录</summary>${group.map(operationResultMarkup).join("")}</details>` : ""}
+  </section>`;
+}
+
 function operationSection(operation) {
   const headingBits = [`#${operation.seq} ${operation.opTypeLabel}`, operation.moduleLabel];
   if (operation.targetVersionNo !== null && operation.targetVersionNo !== undefined) {
@@ -477,17 +522,21 @@ function operationSection(operation) {
   const task = operation.task
     ? `<div class="ai-op-task"><div><span>任务类型</span><strong>${esc(operation.task.taskTypeLabel)}</strong></div><div><span>分析范围</span><strong>${esc(operation.task.scopeSummary)}</strong></div>${operation.task.modelId ? `<div><span>指定模型</span><code>${esc(operation.task.modelId)}</code></div>` : ""}</div>`
     : "";
+  return `<section class="ai-operation-item${operation.restricted ? " is-restricted" : ""}">
+    <header><h4>${headingBits.map((bit) => esc(bit)).join(" · ")}</h4>${operation.restricted ? '<span class="ai-status-chip" data-tone="muted">无权查看内容</span>' : ""}</header>
+    <h5>${esc(operation.title)}</h5>
+    ${annotation}${task}${fieldDiffRows(operation)}${operationResultMarkup(operation)}${modules}
+  </section>`;
+}
+
+function operationResultMarkup(operation) {
   const result = operation.result
     ? `<div class="ai-op-result"><strong>执行结果</strong><p>${esc(operation.result.summary)}</p><small>版本号：${operation.result.versionNo ?? "-"} · 操作者与审计记录见本页底部。</small></div>`
     : "";
   const audits = operation.auditRecords?.length
     ? `<ul class="ai-op-audits">${operation.auditRecords.map((record) => `<li><strong>${esc(record.actor)}</strong><span>${esc(record.action)} · ${esc(formatDateTime(record.createdAt))}</span></li>`).join("")}</ul>`
     : "";
-  return `<section class="ai-operation-item${operation.restricted ? " is-restricted" : ""}">
-    <header><h4>${headingBits.map((bit) => esc(bit)).join(" · ")}</h4>${operation.restricted ? '<span class="ai-status-chip" data-tone="muted">无权查看内容</span>' : ""}</header>
-    <h5>${esc(operation.title)}</h5>
-    ${annotation}${task}${fieldDiffRows(operation)}${result}${audits}${modules}
-  </section>`;
+  return result + audits;
 }
 
 /** 审批详情弹窗主体：操作列表由服务端固化生成，前端只做呈现。 */
@@ -503,7 +552,14 @@ export function renderWritePlanDetailMarkup(detail) {
     : detail.status === "failed" && detail.failureMessage
       ? `<p class="ai-plan-banner is-failed">${esc(detail.failureMessage)}</p>`
       : "";
-  const operations = (detail.operations ?? []).map((operation) => operationSection(operation)).join("");
+  const grouped = new Set();
+  const operations = (detail.operations ?? []).map((operation) => {
+    if (grouped.has(operation.seq)) return "";
+    if (operation.restricted || !operation.chapterDiff) return operationSection(operation);
+    const sequences = operation.chapterDiff.sequences;
+    sequences.forEach((seq) => grouped.add(seq));
+    return chapterDiffSection(operation, detail.operations.filter((item) => sequences.includes(item.seq)));
+  }).join("");
   const footerBits = [];
   if (detail.sourcePlanId) footerBits.push(`来源审批：${detail.sourcePlanId}`);
   if (detail.initiatorUserId) footerBits.push(`发起人 ID：${detail.initiatorUserId}`);

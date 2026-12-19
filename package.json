@@ -1,6 +1,6 @@
 {
   "name": "@musnows/scriverse",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "description": "Command-line client and local server for the Scriverse long-form fiction workspace",
   "license": "AGPL-3.0-only",
   "author": "musnows",
@@ -56,6 +56,7 @@
     "@modelcontextprotocol/client": "^2.2.0",
     "@smithy/node-http-handler": "^4.9.13",
     "compression": "^1.8.2",
+    "diff": "^9.0.0",
     "docx": "^9.7.1",
     "express": "^5.1.0",
     "jszip": "^3.10.1",

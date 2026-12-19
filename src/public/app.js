@@ -76,7 +76,7 @@ import {
   renderWritePlanDetailMarkup,
   isInteractiveToolPending,
   aiFormatDateTime
-} from "/ai-interactive.js?v=20260915-plan-status-sync-v1";
+} from "/ai-interactive.js?v=20261219-chapter-diff-v2";
 import { copyAiRawMarkdown } from "/ai-message-actions.js?v=20260713-copy-raw-markdown";
 import { bindPlainTextPaste } from "/plain-text-paste.js?v=20260815-plain-text-paste-v1";
 import { clipboardImageFiles } from "/character-markdown.js?v=20260820-ai-chat-image-attachments-v1";
@@ -107,7 +107,7 @@ import {
   timelineStatusLabel,
   characterGenderLabel,
   characterStateFieldLabel
-} from "/display-labels.js?v=20260816-character-gender-v1&feature=global-replace-volume-v1&feature=ai-provider-responses-v1";
+} from "/display-labels.js?v=20260816-character-gender-v1&feature=global-replace-volume-v1&feature=ai-provider-responses-v1&feature=ai-chapter-write-v1";
 import { historyActionForRouteChange, parsePageRoute, serializePageRoute, shouldCommitModuleRoute } from "/page-route.js?v=20260812-reader-preview-v1&feature=global-im-return-v1&feature=page-location-v1";
 import {
   READING_PREFERENCES_STORAGE_KEY,
@@ -4318,10 +4318,35 @@ async function fetchAiWritePlanDetail(planId) {
   return detail;
 }
 
+async function refreshApprovedChapters(detail) {
+  const changes = detail.operations.filter((operation) => operation.entityType === "chapter");
+  if (!changes.length || state.work?.id !== detail.workId) return;
+  const work = await reloadWorkDirectory(detail.workId);
+  if (!work) return;
+  $("#work-meta").textContent = `${work.title}${work.author ? ` · ${work.author}` : ""} · ${Number(work.wordCount ?? 0).toLocaleString("zh-CN")} 字`;
+  const chapterId = state.chapter?.id;
+  if (!chapterId || !changes.some((operation) => operation.result?.entityId === chapterId)) return;
+  const chapter = await api(`/api/chapters/${encodeURIComponent(chapterId)}`);
+  if (state.work?.id !== work.id || state.chapter?.id !== chapterId || state.dirty || state.chapter.versionNo > chapter.versionNo) return;
+  if (state.module === "editor") {
+    presentChapter(chapter, { contentReady: true, editMode: !chapterEditorReadOnly, syncRoute: false });
+    await loadChapterAnnotationCounts(chapterId);
+  } else {
+    state.chapter = chapter;
+    resetChapterDraftLineIds(chapter);
+    lastSavedChapterSnapshot = { chapterId, title: chapter.title, content: chapter.content };
+  }
+}
+
 async function decideAiWritePlan(planId, action) {
   const buttonLabel = action === "confirm" ? "确认执行" : "拒绝";
   const targetButton = $(action === "confirm" ? "#ai-write-plan-confirm" : "#ai-write-plan-reject");
   if (targetButton?.disabled || aiWritePlanDialogBusy) return;
+  if (action === "confirm" && state.dirty && currentPlanDialogDetail?.operations.some(
+    (operation) => operation.entityType === "chapter" && operation.entityId === state.chapter?.id
+  )) {
+    throw new Error("当前章节有未保存的修改，请先保存正文，再让 AI 按最新版本提交计划");
+  }
   if (targetButton) targetButton.disabled = true;
   aiWritePlanDialogBusy = true;
   try {
@@ -4334,6 +4359,9 @@ async function decideAiWritePlan(planId, action) {
       applyPlanDetailToDialog(detail);
     }
     if ($("#ai-approval-center-dialog").open) loadAiApprovalCenterPlans().catch(() => undefined);
+    if (action === "confirm") {
+      await refreshApprovedChapters(detail).catch((error) => toast(`正文已保存，刷新失败：${error.message}`, "error"));
+    }
     return detail;
   } catch (error) {
     // 已被处理（409）等冲突也需要刷新展示的明细状态。
@@ -4369,6 +4397,7 @@ function applyPlanDetailToDialog(detail) {
   currentPlanDialogDetail = detail;
   aiWritePlanDialogPlanId = String(detail.id);
   $("#ai-write-plan-body").innerHTML = renderWritePlanDetailMarkup(detail);
+  bindChapterDiffNavigation();
   const isPending = detail.status === "pending";
   const canUndo = Boolean(detail.undoAvailable) && detail.status === "executed";
   $("#ai-write-plan-confirm").classList.toggle("hidden", !isPending);
@@ -4382,10 +4411,32 @@ function applyPlanDetailToDialog(detail) {
   }
 }
 
+function bindChapterDiffNavigation() {
+  const body = $("#ai-write-plan-body");
+  const ranges = body.querySelectorAll(".ai-diff-range");
+  const navigation = $("#ai-diff-navigation");
+  navigation.classList.toggle("hidden", ranges.length < 2);
+  navigation.onclick = null;
+  if (ranges.length < 2) return;
+  let current = 0;
+  const counter = navigation.querySelector("span");
+  counter.textContent = `1 / ${ranges.length}`;
+  navigation.onclick = (event) => {
+    const button = event.target.closest("[data-diff-step]");
+    if (!button) return;
+    ranges[current].removeAttribute("aria-current");
+    current = (current + Number(button.dataset.diffStep) + ranges.length) % ranges.length;
+    ranges[current].setAttribute("aria-current", "true");
+    ranges[current].scrollIntoView({ block: "start" });
+    counter.textContent = `${current + 1} / ${ranges.length}`;
+  };
+}
+
 async function openAiWritePlanDetail(planId, options = {}) {
   currentPlanDialogFocusConfirm = options.focusConfirm === true;
   const dialog = $("#ai-write-plan-dialog");
   if (!dialog.open) dialog.showModal();
+  $("#ai-diff-navigation").classList.add("hidden");
   $("#ai-write-plan-body").innerHTML = '<p class="usage-measurement-note">正在加载系统生成的完整修改明细……</p>';
   try {
     const detail = await fetchAiWritePlanDetail(planId);
@@ -5988,9 +6039,16 @@ async function prepareAiRequestConversation(requestHolder, taskType, scope) {
     });
     assertAiRequestCurrent(request);
     if (String(conversation.workId ?? "") !== request.workId) throw new Error("新对话不属于请求作品");
-    applyNewAiConversation(conversation, tab);
+    // 首条消息和请求提示已在页签中，创建会话返回的空历史会清掉它们。
+    tab.conversationId = conversation.id;
     requestHolder.snapshot = aiRequestManager.bind(request, { conversationId: conversation.id });
     request = requestHolder.snapshot;
+    if (isActiveAiChatTab(tab)) {
+      state.aiConversationId = conversation.id;
+      setAiHistoryVisible(false);
+    }
+    upsertAiConversationSummary(conversation);
+    applyAiConversationTitle(conversation.title, conversation.id);
   }
   const taskConversation = await api(`/api/ai-conversations/${encodeURIComponent(request.conversationId)}/task-type`, {
     method: "PATCH",
@@ -15491,7 +15549,7 @@ async function renderBookAiSettings() {
   host.querySelectorAll(".config-section").forEach((section) => {
     if (section.querySelector("h2")?.textContent === "Agent 工具调用上限") section.id = "agent-tool-call-limit-settings";
   });
-  host.insertAdjacentHTML("beforeend", `<section class="config-section"><div class="config-section-header"><div><h2>AI 可写工具</h2><p>默认全部关闭：逐项开启后，侧边栏 AI 才能在对应模块提交修改计划。计划只包含操作描述与 AI 简述；确认前系统会按当前数据库生成字段级明细（含修改前后值），执行时整体原子完成并再次校验权限、开关与目标版本，全程可在「AI 操作审批中心」追溯。AI 不能删除任何条目，也不能改写正文。</p></div><div class="card-actions"><button id="open-ai-approval-center-from-settings" class="ghost-button" type="button">打开 AI 操作审批中心</button></div></div><div class="ai-agent-tools ai-write-tools">${AI_WRITE_TOOLS_META.map((tool) => `<label><input name="ai-write-tool" type="checkbox" value="${esc(tool.id)}" ${writeToolsState?.[tool.id] === true ? "checked" : ""}><span><strong>${esc(tool.label)}</strong><small>${esc(tool.description)}</small></span></label>`).join("")}</div><p class="usage-measurement-note">${writeTools ? `当前单次审批最多 ${writeToolsMaxOperations} 个操作，可通过环境变量 AI_WRITE_PLAN_MAX_OPERATIONS 调整。` : "工具开关状态暂时无法加载，显示的勾选可能不是最新值。"}</p><div class="card-actions"><button id="save-ai-write-tools" class="ghost-button config-save-button" type="button">保存开关设置</button></div></section>`);
+  host.insertAdjacentHTML("beforeend", `<section class="config-section"><div class="config-section-header"><div><h2>AI 可写工具</h2><p>默认全部关闭。保存后请新建对话，AI 才能提交相应的修改计划。你可以在审批中心查看修改前后的内容，确认后系统会重新校验权限、开关和版本，再一次性执行全部操作。AI 不能删除章节或条目。</p></div></div><div class="ai-agent-tools ai-write-tools">${AI_WRITE_TOOLS_META.map((tool) => `<label><input name="ai-write-tool" type="checkbox" value="${esc(tool.id)}" ${writeToolsState?.[tool.id] === true ? "checked" : ""}><span><strong>${esc(tool.label)}</strong><small>${esc(tool.description)}</small></span></label>`).join("")}</div><p class="usage-measurement-note">${writeTools ? `当前单次审批最多 ${writeToolsMaxOperations} 个操作，可通过环境变量 AI_WRITE_PLAN_MAX_OPERATIONS 调整。` : "工具开关状态暂时无法加载，显示的勾选可能不是最新值。"}</p><div class="card-actions"><button id="save-ai-write-tools" class="ghost-button config-save-button" type="button">保存开关设置</button><button id="open-ai-approval-center-from-settings" class="ghost-button" type="button">打开 AI 操作审批中心</button></div></section>`);
   bindUsageCalendar(host, usage);
   host.querySelector('input[name="agent-tool"][value="search_story_entities"]').closest("label").insertAdjacentHTML(
     "beforebegin",
