@@ -1951,6 +1951,12 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   app.use(createExpensiveApiRateLimitMiddleware());
   app.use(createCliApiScopeMiddleware(options.disableUserAuth));
   app.use(createWorkAuthorizationMiddleware(auth, options.disableUserAuth));
+  // 只压缩成功的 JSON 数据，流式事件和附件保持原有传输方式。
+  app.use("/api", compression({
+    filter: (_request, response) => response.statusCode < 300
+      && !response.hasHeader("Content-Disposition")
+      && /^application\/json(?:;|$)/i.test(String(response.getHeader("Content-Type")))
+  }));
   app.get("/api/cli/session", (request, response) => {
     if (!request.authUser || request.authMethod !== "api-key") throw new AppError(401, "API_KEY_REQUIRED", "请使用 API Key 登录");
     data(response, { authenticated: true, user: request.authUser, apiKeyPrefix: request.authApiKey?.prefix ?? null });
@@ -3806,7 +3812,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     if (input.autoRunStabilityDelayMinutes !== undefined) ai.rescheduleChapterAnalysisTasks(workId);
     data(response, updated);
   });
-  app.get("/api/works/:workId/ai-conversations", compression(), (request: Request<{ workId: string }>, response) => {
+  app.get("/api/works/:workId/ai-conversations", (request: Request<{ workId: string }>, response) => {
     const pagination = parsePagination({
       page: request.query.page ?? "1",
       limit: request.query.limit ?? "20"
@@ -3842,7 +3848,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     assertRequestAiConversationOwner(request, request.params.conversationId);
     next();
   });
-  app.get("/api/ai-conversations/:conversationId", compression(), (request: Request<{ conversationId: string }>, response) => {
+  app.get("/api/ai-conversations/:conversationId", (request: Request<{ conversationId: string }>, response) => {
     const view = parse(z.enum(["full", "messages"]), request.query.view ?? "full");
     const pagination = parsePagination(request.query) ?? (view === "messages" ? { page: 1, limit: 20, offset: 0 } : undefined);
     const focusMessageId = request.query.messageId === undefined
