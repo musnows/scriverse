@@ -427,6 +427,27 @@ describe("AiWritePlanManager 工具开关与审批流水线", () => {
     }
   });
 
+  it("审批差异只引用提议时的版本，对已失去正文权限的用户隐藏上下文", async () => {
+    const { work, chapter } = await seedChapter(runtime, "保密上下文\n原文");
+    const workId = String(work.id);
+    enableTools(workId, ["prose"]);
+    const plan = manager.createWritePlan({
+      workId, conversationId: null, initiator: null, conversationOwnerUserId: null, aiSummary: "修订",
+      operations: [{
+        opType: "update_entry", entityType: "chapter", entityId: chapter.id,
+        input: { action: "replace_str", oldStr: "原文", newStr: "修订稿" }
+      }]
+    });
+    runtime.store.saveChapter(String(chapter.id), { content: "作者后续修改" });
+    const history = manager.getPlanDetail(plan.id, workId, null);
+    expect(history.operations[0]?.chapterDiff?.hunks[0]?.lines).toEqual([" 保密上下文", "-原文", "+修订稿"]);
+    runtime.database.run("UPDATE ai_write_plans SET initiator_user_id = ? WHERE id = ?", "former-member", plan.id);
+    const restricted = manager.getPlanDetail(plan.id, workId, { userId: "former-member", role: "user" });
+    expect(restricted.operations[0]?.restricted).toBe(true);
+    expect(restricted.operations[0]?.chapterDiff).toBeUndefined();
+    expect(JSON.stringify(restricted)).not.toContain("保密上下文");
+  });
+
   it("正文版本或关联对象变化会让批注计划失效", async () => {
     const { work, chapter } = await seedChapter(runtime, "第一段。\n第二段。");
     const workId = String(work.id);

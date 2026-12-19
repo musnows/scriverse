@@ -464,6 +464,50 @@ function fieldDiffRows(operation) {
     </tr>`).join("")}</tbody></table>`;
 }
 
+function highlightedText(text, ranges = []) {
+  let html = "";
+  let offset = 0;
+  for (const [start, end] of ranges) {
+    html += esc(text.slice(offset, start)) + "<mark>" + esc(text.slice(start, end)) + "</mark>";
+    offset = end;
+  }
+  return html + esc(text.slice(offset));
+}
+
+function chapterHunkMarkup(hunk) {
+  let oldLine = hunk.oldStart;
+  let newLine = hunk.newStart;
+  const rows = hunk.lines.map((line, index) => {
+    const marker = line[0];
+    const type = marker === "+" ? "added" : marker === "-" ? "deleted" : "equal";
+    const number = marker === "-" ? oldLine : newLine;
+    if (marker !== "+") oldLine += 1;
+    if (marker !== "-") newLine += 1;
+    return `<div class="chapter-diff-row is-${type}"><span class="chapter-diff-line-number">${number}</span><span class="chapter-diff-marker">${esc(marker)}</span><code>${highlightedText(line.slice(1), hunk.highlights?.[index])}</code></div>`;
+  });
+  const range = `@@ -${hunk.oldLines ? hunk.oldStart : 0},${hunk.oldLines} +${hunk.newLines ? hunk.newStart : 0},${hunk.newLines} @@`;
+  return `<div class="ai-diff-hunk"><div class="ai-diff-range" tabindex="-1">${esc(range)}</div>${rows.join("")}</div>`;
+}
+
+function chapterDiffSection(operation, group) {
+  const diff = operation.chapterDiff;
+  const metadata = operation.fields.filter((field) => field.key === "volumeId" || field.key === "chapterType");
+  const labels = metadata.map((field) => field.after);
+  if (operation.targetVersionNo) labels.push(`v${operation.targetVersionNo}`);
+  const actions = group.map((item) => item.opType === "create_entry" ? "新增章节" : item.fields[0]?.label ?? item.opTypeLabel);
+  labels.push(...new Set(actions));
+  const changes = diff.hunks.length
+    ? diff.hunks.map(chapterHunkMarkup).join("")
+    : '<p class="usage-measurement-note">合并各项操作后正文没有变化。</p>';
+  return `<section class="ai-chapter-patch">
+    <header><div><h4>${esc(operation.title)}</h4><span>${esc(labels.join(" · "))}</span></div>
+      <div class="ai-diff-counts"><strong aria-label="新增 ${diff.added} 行">+${diff.added}</strong><strong aria-label="删除 ${diff.removed} 行">-${diff.removed}</strong></div>
+    </header>
+    ${changes}
+    ${group.some((item) => item.result) ? `<details class="ai-diff-audit"><summary>执行结果与审计记录</summary>${group.map(operationResultMarkup).join("")}</details>` : ""}
+  </section>`;
+}
+
 function operationSection(operation) {
   const headingBits = [`#${operation.seq} ${operation.opTypeLabel}`, operation.moduleLabel];
   if (operation.targetVersionNo !== null && operation.targetVersionNo !== undefined) {
@@ -478,17 +522,21 @@ function operationSection(operation) {
   const task = operation.task
     ? `<div class="ai-op-task"><div><span>任务类型</span><strong>${esc(operation.task.taskTypeLabel)}</strong></div><div><span>分析范围</span><strong>${esc(operation.task.scopeSummary)}</strong></div>${operation.task.modelId ? `<div><span>指定模型</span><code>${esc(operation.task.modelId)}</code></div>` : ""}</div>`
     : "";
+  return `<section class="ai-operation-item${operation.restricted ? " is-restricted" : ""}">
+    <header><h4>${headingBits.map((bit) => esc(bit)).join(" · ")}</h4>${operation.restricted ? '<span class="ai-status-chip" data-tone="muted">无权查看内容</span>' : ""}</header>
+    <h5>${esc(operation.title)}</h5>
+    ${annotation}${task}${fieldDiffRows(operation)}${operationResultMarkup(operation)}${modules}
+  </section>`;
+}
+
+function operationResultMarkup(operation) {
   const result = operation.result
     ? `<div class="ai-op-result"><strong>执行结果</strong><p>${esc(operation.result.summary)}</p><small>版本号：${operation.result.versionNo ?? "-"} · 操作者与审计记录见本页底部。</small></div>`
     : "";
   const audits = operation.auditRecords?.length
     ? `<ul class="ai-op-audits">${operation.auditRecords.map((record) => `<li><strong>${esc(record.actor)}</strong><span>${esc(record.action)} · ${esc(formatDateTime(record.createdAt))}</span></li>`).join("")}</ul>`
     : "";
-  return `<section class="ai-operation-item${operation.restricted ? " is-restricted" : ""}">
-    <header><h4>${headingBits.map((bit) => esc(bit)).join(" · ")}</h4>${operation.restricted ? '<span class="ai-status-chip" data-tone="muted">无权查看内容</span>' : ""}</header>
-    <h5>${esc(operation.title)}</h5>
-    ${annotation}${task}${fieldDiffRows(operation)}${result}${audits}${modules}
-  </section>`;
+  return result + audits;
 }
 
 /** 审批详情弹窗主体：操作列表由服务端固化生成，前端只做呈现。 */
@@ -504,7 +552,14 @@ export function renderWritePlanDetailMarkup(detail) {
     : detail.status === "failed" && detail.failureMessage
       ? `<p class="ai-plan-banner is-failed">${esc(detail.failureMessage)}</p>`
       : "";
-  const operations = (detail.operations ?? []).map((operation) => operationSection(operation)).join("");
+  const grouped = new Set();
+  const operations = (detail.operations ?? []).map((operation) => {
+    if (grouped.has(operation.seq)) return "";
+    if (operation.restricted || !operation.chapterDiff) return operationSection(operation);
+    const sequences = operation.chapterDiff.sequences;
+    sequences.forEach((seq) => grouped.add(seq));
+    return chapterDiffSection(operation, detail.operations.filter((item) => sequences.includes(item.seq)));
+  }).join("");
   const footerBits = [];
   if (detail.sourcePlanId) footerBits.push(`来源审批：${detail.sourcePlanId}`);
   if (detail.initiatorUserId) footerBits.push(`发起人 ID：${detail.initiatorUserId}`);

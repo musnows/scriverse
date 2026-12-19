@@ -143,12 +143,15 @@ describe("AI 工具调用记录界面", () => {
     expect(application).toContain("if (questionDialog.open) questionDialog.close();");
     expect(application).toContain("if (approvalCenterDialog.open) approvalCenterDialog.close();");
     expect(application).toContain("await reloadAiQuestionConversation(question.conversationId ?? conversationId);");
-    expect(application).toContain('from "/ai-interactive.js?v=20261219-chapter-write-v1"');
+    expect(application).toContain('from "/ai-interactive.js?v=20261219-chapter-diff-v2"');
     expect(application).toContain("plans.forEach(cacheAiWritePlanDetail);");
     expect(application).toContain("await syncVisibleAiWritePlanCardStatuses();");
     expect(application).toContain("function syncVisibleAiWritePlanCardStatuses()");
     expect(page).toContain("feature=ai-write-plan-status-sync-v1");
     expect(page).toContain("feature=ai-write-tools-mobile-v1");
+    expect(page).toContain("feature=ai-chapter-diff-v3");
+    expect(page).toContain('aria-label="下一处改动"');
+    expect(styles).toContain(".ai-chapter-patch mark");
     expect(application).toContain("await refreshApprovedChapters(detail)");
     expect(styles).toContain(".config-section:has(.ai-write-tools)");
     expect(page).toContain("feature=ai-question-tool-result-v1");

@@ -76,7 +76,7 @@ import {
   renderWritePlanDetailMarkup,
   isInteractiveToolPending,
   aiFormatDateTime
-} from "/ai-interactive.js?v=20261219-chapter-write-v1";
+} from "/ai-interactive.js?v=20261219-chapter-diff-v2";
 import { copyAiRawMarkdown } from "/ai-message-actions.js?v=20260713-copy-raw-markdown";
 import { bindPlainTextPaste } from "/plain-text-paste.js?v=20260815-plain-text-paste-v1";
 import { clipboardImageFiles } from "/character-markdown.js?v=20260820-ai-chat-image-attachments-v1";
@@ -4397,6 +4397,7 @@ function applyPlanDetailToDialog(detail) {
   currentPlanDialogDetail = detail;
   aiWritePlanDialogPlanId = String(detail.id);
   $("#ai-write-plan-body").innerHTML = renderWritePlanDetailMarkup(detail);
+  bindChapterDiffNavigation();
   const isPending = detail.status === "pending";
   const canUndo = Boolean(detail.undoAvailable) && detail.status === "executed";
   $("#ai-write-plan-confirm").classList.toggle("hidden", !isPending);
@@ -4410,10 +4411,32 @@ function applyPlanDetailToDialog(detail) {
   }
 }
 
+function bindChapterDiffNavigation() {
+  const body = $("#ai-write-plan-body");
+  const ranges = body.querySelectorAll(".ai-diff-range");
+  const navigation = $("#ai-diff-navigation");
+  navigation.classList.toggle("hidden", ranges.length < 2);
+  navigation.onclick = null;
+  if (ranges.length < 2) return;
+  let current = 0;
+  const counter = navigation.querySelector("span");
+  counter.textContent = `1 / ${ranges.length}`;
+  navigation.onclick = (event) => {
+    const button = event.target.closest("[data-diff-step]");
+    if (!button) return;
+    ranges[current].removeAttribute("aria-current");
+    current = (current + Number(button.dataset.diffStep) + ranges.length) % ranges.length;
+    ranges[current].setAttribute("aria-current", "true");
+    ranges[current].scrollIntoView({ block: "start" });
+    counter.textContent = `${current + 1} / ${ranges.length}`;
+  };
+}
+
 async function openAiWritePlanDetail(planId, options = {}) {
   currentPlanDialogFocusConfirm = options.focusConfirm === true;
   const dialog = $("#ai-write-plan-dialog");
   if (!dialog.open) dialog.showModal();
+  $("#ai-diff-navigation").classList.add("hidden");
   $("#ai-write-plan-body").innerHTML = '<p class="usage-measurement-note">正在加载系统生成的完整修改明细……</p>';
   try {
     const detail = await fetchAiWritePlanDetail(planId);

@@ -74,6 +74,11 @@ describe("AI 可写工具与审批中心 API", () => {
       ]
     });
     expect(plan.operations[0]?.fields[0]).toMatchObject({ before: "第一段。", after: "$&第一行。" });
+    expect(plan.operations[0]?.chapterDiff).toMatchObject({
+      sequences: [1, 2], added: 3, removed: 1,
+      hunks: [{ lines: ["-第一段。", "+$&第一行。", " 第二段。", "+", "+第三段。"] }]
+    });
+    expect(plan.operations[1]?.chapterDiff).toBeUndefined();
     expect(runtime.store.getChapter(entityId).content).toBe(chapter.content);
     const endpoint = `/api/works/${id}/ai/write-plans`;
     await request(runtime.app).post(`${endpoint}/${plan.id}/confirm`).expect(200);
@@ -81,8 +86,11 @@ describe("AI 可写工具与审批中心 API", () => {
     expect(runtime.store.getChapter(entityId)).toMatchObject({ content: "$&第一行。\n第二段。\n\n第三段。", versionNo: 3 });
     expect(runtime.store.listChapterVersions(entityId)[0]).toMatchObject({ source: "ai", sourceRef: `ai-plan:${plan.id}:2` });
     const undo = await request(runtime.app).post(`${endpoint}/${plan.id}/undo`).expect(201);
+    expect(undo.body.data.operations[0].chapterDiff).toMatchObject({ added: 1, removed: 3 });
     await request(runtime.app).post(`${endpoint}/${undo.body.data.id}/confirm`).expect(200);
     expect(runtime.store.getChapter(entityId)).toMatchObject({ content: chapter.content, versionNo: 4 });
+    const history = await request(runtime.app).get(`${endpoint}/${plan.id}`).expect(200);
+    expect(history.body.data.operations[0].chapterDiff).toEqual(plan.operations[0]?.chapterDiff);
   });
 
   it("审批计划可以经由 HTTP 确认、拒绝重复确认并走撤销闭环", async () => {

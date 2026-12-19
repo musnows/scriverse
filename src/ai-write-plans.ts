@@ -4,6 +4,7 @@ import type { Store } from "./store.js";
 import { analysisTaskReadModules } from "./user-auth.js";
 import { UserAuthService } from "./user-auth.js";
 import { AppError } from "./errors.js";
+import { chapterApprovalDiff } from "./ai-chapter-diff.js";
 import { logger } from "./logger.js";
 import { id as randomId, json, now } from "./utils.js";
 import { characterAttributesInputSchema, characterStateInputSchema } from "./character-structured-fields.js";
@@ -1236,6 +1237,7 @@ export type PlanDetailFieldView = {
 };
 
 export type PlanDetailOperationView = {
+  chapterDiff?: ReturnType<typeof chapterApprovalDiff> & { sequences: number[] };
   seq: number;
   opType: string;
   opTypeLabel: string;
@@ -2343,12 +2345,9 @@ export class AiWritePlanManager {
           let content: string;
           if (detail.revertedFromPlanId) {
             const { restoreVersionNo } = z.object({ restoreVersionNo: z.number().int().positive() }).strict().parse(input.input);
-            const version = this.database.get<{ content: string }>(
-              "SELECT content FROM chapter_versions WHERE work_id = ? AND chapter_id = ? AND version_no = ?",
-              workId, entityId, restoreVersionNo
-            );
-            if (!version) throw new AppError(409, "AI_PLAN_VERSION_MISSING", "原正文版本不存在");
-            content = version.content;
+            const original = this.chapterVersionContent(workId, entityId, restoreVersionNo);
+            if (original === undefined) throw new AppError(409, "AI_PLAN_VERSION_MISSING", "原正文版本不存在");
+            content = original;
           } else {
             content = editChapterText(String(chapter.content), chapterEditSchema.parse(input.input)).next;
           }
@@ -2631,6 +2630,8 @@ export class AiWritePlanManager {
       row.id
     );
     const viewerPermissions = this.livePermissions(viewer, row.work_id);
+    const views = operations.map((operation) => this.toOperationView(operation, viewerPermissions));
+    this.attachChapterDiffs(row, operations, views);
     const undoAvailability = row.plan_kind === "write" && row.status === "executed" ? this.undoEligibility(row.id).undoAvailable : false;
     return {
       ...base,
@@ -2638,8 +2639,53 @@ export class AiWritePlanManager {
       failureMessage: row.failure_message,
       undoAvailable: undoAvailability,
       sourcePlanId: row.source_plan_id,
-      operations: operations.map((operation) => this.toOperationView(operation, viewerPermissions))
+      operations: views
     };
+  }
+
+  private chapterVersionContent(workId: string, chapterId: string, version: number): string | undefined {
+    return this.database.get<{ content: string }>(
+      "SELECT content FROM chapter_versions WHERE work_id = ? AND chapter_id = ? AND version_no = ?",
+      workId, chapterId, version
+    )?.content;
+  }
+
+  // 使用审批锁定的版本重放同章操作，避免后续手工编辑改变历史审批的显示。
+  private attachChapterDiffs(plan: PlanRow, operations: OperationRow[], views: PlanDetailOperationView[]): void {
+    const groups = new Map<string, OperationRow[]>();
+    for (const [index, operation] of operations.entries()) {
+      const view = views[index];
+      if (!view || view.restricted || view.entityType !== "chapter") continue;
+      if (view.opType === "create_entry") {
+        const content = view.fields.find((field) => field.key === "content")?.after;
+        if (content) view.chapterDiff = { ...chapterApprovalDiff("", content), sequences: [view.seq] };
+      } else if (view.entityId) {
+        const group = groups.get(view.entityId) ?? [];
+        group.push(operation);
+        groups.set(view.entityId, group);
+      }
+    }
+    for (const [chapterId, group] of groups) {
+      const first = views.find((view) => view.seq === group[0]?.seq);
+      if (!first?.targetVersionNo) continue;
+      const before = this.chapterVersionContent(plan.work_id, chapterId, first.targetVersionNo);
+      if (before === undefined) continue;
+      let after = before;
+      if (plan.plan_kind === "undo") {
+        const input = json<{ input?: { restoreVersionNo?: number } }>(group[0]!.operation_input_json, {});
+        const version = input.input?.restoreVersionNo;
+        if (!version) continue;
+        const restored = this.chapterVersionContent(plan.work_id, chapterId, version);
+        if (restored === undefined) continue;
+        after = restored;
+      } else {
+        for (const operation of group) {
+          const input = json<{ input?: unknown }>(operation.operation_input_json, {});
+          after = editChapterText(after, chapterEditSchema.parse(input.input)).next;
+        }
+      }
+      first.chapterDiff = { ...chapterApprovalDiff(before, after), sequences: group.map((item) => item.seq) };
+    }
   }
 
   private toOperationView(operation: OperationRow, viewerPermissions: WorkModulePermissions): PlanDetailOperationView {
