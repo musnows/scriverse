@@ -2768,7 +2768,11 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   app.get("/api/works/:workId/recycle-bin", (request, response) => {
     data(response, store.getRecycleBin(request.params.workId));
   });
-  app.get("/api/chapters/:chapterId", (request, response) => data(response, store.getChapter(request.params.chapterId)));
+  app.get("/api/chapters/:chapterId", (request, response) => {
+    data(response, request.query.view === "reader"
+      ? store.getReadingChapter(request.params.chapterId)
+      : store.getChapter(request.params.chapterId));
+  });
   app.post("/api/chapters/:chapterId/apply-title-number", (request, response) => {
     const input = parse(z.object({ title: nonEmpty.max(300), expectedVersionNo: expectedVersionNoSchema }).strict(), request.body);
     const chapter = store.applyChapterTitleNumber(request.params.chapterId, input.title, input.expectedVersionNo);

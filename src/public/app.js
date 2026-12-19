@@ -321,6 +321,9 @@ const chapterBatchSelectedIds = new Set();
 let chapterMovePending = false;
 const readingRequestGate = createReadingRequestGate();
 let readingSequence = [];
+let readingJumpSequence = null;
+let readingDirectoryRequest = null;
+let readingSession = 0;
 let readingTargetChapter = null;
 let readingLoadedChapter = null;
 let readingPreferences = normalizeReadingPreferences();
@@ -8286,7 +8289,7 @@ async function initializePage() {
       ? earlyReaderChapterRequest
       : {
         chapterId: route.chapterId,
-        request: api(`/api/chapters/${encodeURIComponent(route.chapterId)}`)
+        request: api(`/api/chapters/${encodeURIComponent(route.chapterId)}?view=reader`)
           .then((chapter) => ({ chapter }), (error) => ({ error }))
       }
     : null;
@@ -10005,7 +10008,6 @@ async function selectWork(workId, preferredChapterId = null) {
   chapterEditorReadOnly = true;
   if (!canReadModule(state.module)) state.module = firstReadableUiModule(state.work) ?? "editor";
   applyWorkAccessMode();
-  void refreshChapterTitleFormat();
   startBackgroundTaskCenter(nextWork.id);
   updateDocumentTitle(state.work);
   $("#work-meta").textContent = `${state.work.title}${state.work.author ? ` · ${state.work.author}` : ""} · ${Number(state.work.wordCount ?? 0).toLocaleString("zh-CN")} 字`;
@@ -10015,6 +10017,7 @@ async function selectWork(workId, preferredChapterId = null) {
   else if (state.module === "editor" && canReadModule("editor")) showWelcome(true);
   else if (!canReadModule(state.module)) showWelcome(true);
   else await showModule(state.module);
+  if (state.work?.id === workId && parsePageRoute(location.hash).view !== "reader") void refreshChapterTitleFormat();
   return true;
 }
 
@@ -11014,17 +11017,42 @@ function setSelectOptions(select, items, selectedValue) {
   select.value = selectedValue ?? "";
 }
 
+async function loadReadingDirectory() {
+  if (readingJumpSequence || !state.work) return;
+  if (readingDirectoryRequest) return readingDirectoryRequest;
+  const session = readingSession;
+  const workId = state.work.id;
+  const request = api(`/api/works/${encodeURIComponent(workId)}`).then((work) => {
+    if (session !== readingSession || state.work?.id !== workId) return;
+    readingJumpSequence = buildReadingChapterSequence(work);
+    if (!readingLoadedChapter?.navigation) readingSequence = readingJumpSequence;
+    renderReadingSelectors();
+    renderReadingNavigation();
+  }).catch((error) => {
+    if (session === readingSession) toast(`加载阅读目录失败：${error.message}`, "error");
+  });
+  readingDirectoryRequest = request;
+  try {
+    await request;
+  } finally {
+    if (readingDirectoryRequest === request) readingDirectoryRequest = null;
+  }
+}
+
 function renderReadingSelectors() {
+  if (!$("#reader-settings").open) return;
+  const choices = readingJumpSequence ?? readingSequence;
+  $("#reader-volume").disabled = $("#reader-chapter").disabled = !readingJumpSequence;
   const selectedId = readingTargetChapter?.id ?? "";
   const volumeItems = (state.work?.volumes ?? [])
-    .filter((volume) => readingSequence.some((chapter) => chapter.volumeId === volume.id))
+    .filter((volume) => choices.some((chapter) => chapter.volumeId === volume.id))
     .map((volume) => ({ value: String(volume.id), label: String(volume.title || "正文") }));
   setSelectOptions($("#reader-volume"), volumeItems, readingTargetChapter?.volumeId ?? volumeItems[0]?.value);
 
   const chapterSelect = $("#reader-chapter");
   const groups = [];
   for (const volume of state.work?.volumes ?? []) {
-    const chapters = readingSequence.filter((chapter) => chapter.volumeId === volume.id);
+    const chapters = choices.filter((chapter) => chapter.volumeId === volume.id);
     if (!chapters.length) continue;
     const group = document.createElement("optgroup");
     group.label = String(volume.title || "正文");
@@ -11042,7 +11070,8 @@ function renderReadingSelectors() {
 
 function renderReadingNavigation() {
   const current = readingTargetChapter;
-  const index = current ? readingSequence.findIndex((chapter) => chapter.id === current.id) : -1;
+  const index = current?.position ? current.position - 1 : readingSequence.findIndex((chapter) => chapter.id === current?.id);
+  const total = current?.total ?? readingSequence.length;
   const previous = current ? adjacentReadingChapter(readingSequence, current.id, -1) : null;
   const next = current ? adjacentReadingChapter(readingSequence, current.id, 1) : null;
   $("#reader-previous").disabled = !previous || readingLoading;
@@ -11067,8 +11096,8 @@ function renderReadingNavigation() {
   $("#reader-page-next").disabled = !nextPage || readingLoading;
   const compact = window.matchMedia("(max-width: 700px)").matches;
   const chapterProgress = index >= 0
-    ? compact ? `${index + 1}/${readingSequence.length} 章` : `第 ${index + 1} / ${readingSequence.length} 章`
-    : compact ? `0/${readingSequence.length} 章` : `第 0 / ${readingSequence.length} 章`;
+    ? compact ? `${index + 1}/${total} 章` : `第 ${index + 1} / ${total} 章`
+    : compact ? `0/${total} 章` : `第 0 / ${total} 章`;
   $("#reader-progress").textContent = paged
     ? compact
       ? `${chapterProgress} · ${readingPageIndex + 1}/${readingPageCount} 页`
@@ -11201,7 +11230,8 @@ async function restoreReadingViewport({ scrollRatio = 0, pageIndex = 0 } = {}) {
 }
 
 async function loadReadingChapter(chapterId, { scrollRatio = null, pageIndex = null, restorePosition = false } = {}) {
-  const target = readingSequence.find((chapter) => chapter.id === chapterId);
+  const target = readingSequence.find((chapter) => chapter.id === chapterId)
+    ?? readingJumpSequence?.find((chapter) => chapter.id === chapterId);
   if (!target || !state.work) return false;
   const saved = restorePosition ? storedReadingPosition() : null;
   const targetScrollRatio = scrollRatio ?? (saved?.chapterId === target.id ? saved.scrollRatio : 0);
@@ -11229,16 +11259,32 @@ async function loadReadingChapter(chapterId, { scrollRatio = null, pageIndex = n
     if (initialRequest) initialReaderChapterRequest = null;
     const prefetchedResult = initialRequest ? await initialRequest : null;
     if (prefetchedResult?.error) throw prefetchedResult.error;
-    const chapter = prefetchedResult?.chapter ?? await api(`/api/chapters/${encodeURIComponent(target.id)}`, { signal: request.signal });
+    const chapter = prefetchedResult?.chapter ?? await api(`/api/chapters/${encodeURIComponent(target.id)}?view=reader`, { signal: request.signal });
     if (!readingRequestGate.isCurrent(request)) return false;
     if (String(chapter?.id ?? "") !== target.id || String(chapter?.workId ?? "") !== String(state.work.id)) {
       throw new Error("章节响应与当前作品不匹配");
     }
     readingLoadedChapter = chapter;
+    const volume = state.work.volumes.find((item) => item.id === chapter.volumeId);
+    if (!volume) throw new Error("章节不属于当前作品目录");
+    const current = { ...target, volumeId: volume.id, volumeTitle: volume.title, title: chapter.title, chapterType: chapter.chapterType };
+    if (chapter.navigation?.some((entry) => entry.id === chapter.id)) {
+      readingSequence = chapter.navigation.map((entry) => ({
+        ...entry, volumeTitle: state.work.volumes.find((item) => item.id === entry.volumeId)?.title ?? "正文"
+      }));
+    } else {
+      // 旧版服务和本机离线副本没有相邻章节信息，正文先显示，导航随后补齐。
+      readingSequence = readingJumpSequence ?? [current];
+      if (!readingJumpSequence) void loadReadingDirectory();
+    }
+    readingTargetChapter = readingSequence.find((entry) => entry.id === chapter.id) ?? current;
+    $("#reader-volume-title").textContent = volume.title;
+    $("#reader-title").textContent = `${state.work.title} · ${chapter.title}`;
+    renderReadingSelectors();
     renderReadingContent(chapter.content);
     $("#reader-chapter-title").textContent = String(chapter.title || target.title);
-    $("#reader-chapter-meta").textContent = `${Number(chapter.wordCount ?? Array.from(String(chapter.content ?? "").replace(/\s/gu, "")).length).toLocaleString("zh-CN")} 字 · ${target.chapterType}`;
-    updateDocumentTitle({ title: `${state.work.title} · ${target.title} · 阅读预览` });
+    $("#reader-chapter-meta").textContent = `${Number(chapter.wordCount ?? Array.from(String(chapter.content ?? "").replace(/\s/gu, "")).length).toLocaleString("zh-CN")} 字 · ${chapter.chapterType}`;
+    updateDocumentTitle({ title: `${state.work.title} · ${chapter.title} · 阅读预览` });
     await restoreReadingViewport({ scrollRatio: targetScrollRatio, pageIndex: targetPageIndex });
     if (!readingRequestGate.isCurrent(request)) return false;
     readingLoading = false;
@@ -11248,6 +11294,12 @@ async function loadReadingChapter(chapterId, { scrollRatio = null, pageIndex = n
     return true;
   } catch (error) {
     if (!readingRequestGate.isCurrent(request) || error?.name === "AbortError") return false;
+    if (error.status === 404 || error.code === "SYNC_ENTITY_NOT_FOUND") {
+      await loadReadingDirectory();
+      if (!readingRequestGate.isCurrent(request)) return false;
+      const first = readingJumpSequence?.[0];
+      if (first && first.id !== chapterId) return loadReadingChapter(first.id);
+    }
     readingLoading = false;
     readingLoadedChapter = null;
     $("#reader-document").removeAttribute("aria-busy");
@@ -11335,15 +11387,30 @@ async function openReadingPreview({ chapterId = null, volumeId = null, restorePo
   if (!state.work) return toast("请先打开一部作品", "error");
   if (!canReadModule("editor")) return toast("当前账户没有正文读取权限", "error");
   const workId = state.work.id;
-  if (!await ensureCompleteDirectory()) return false;
-  if (state.work?.id !== workId) return false;
-  readingSequence = buildReadingChapterSequence(state.work);
-  if (!readingSequence.length) {
+  const session = ++readingSession;
+  readingRequestGate.cancel();
+  readingDirectoryRequest = null;
+  readingJumpSequence = hasCompleteDirectory() ? buildReadingChapterSequence(state.work) : null;
+  const volumes = state.work.volumes.filter((volume) => (volume.chapterCount ?? volume.chapters.length) > 0);
+  if (!volumes.length) {
     toast("当前作品还没有可阅读的章节", "error");
     return false;
   }
   readingPreferences = normalizeStoredReadingPreferences(readReadingStorage(READING_PREFERENCES_STORAGE_KEY));
-  const saved = restorePosition ? storedReadingPosition() : null;
+  const stored = restorePosition ? readReadingStorage(readingPositionStorageKey(workId)) : null;
+  const requestedId = chapterId || (typeof stored?.chapterId === "string" ? stored.chapterId : "");
+  const firstVolume = volumes.find((volume) => volume.id === volumeId) ?? volumes[0];
+  readingSequence = readingJumpSequence ?? [];
+  if (!readingJumpSequence && requestedId) {
+    readingSequence = [{ id: requestedId, title: "正在载入正文", volumeTitle: "", chapterType: "正文" }];
+  } else if (!readingJumpSequence) {
+    if (!firstVolume.chapters.length || firstVolume.nextChapterPage === undefined) {
+      await loadVolumeChapters(firstVolume.id);
+    }
+    if (readingSession !== session || state.work?.id !== workId) return false;
+    readingSequence = buildReadingChapterSequence({ id: workId, volumes: [firstVolume] });
+  }
+  const saved = normalizeReadingPosition(stored, readingSequence);
   const target = resolveReadingStart(readingSequence, { chapterId, volumeId, storedPosition: saved });
   if (!target) return false;
   const view = $("#reader-view");
@@ -11358,6 +11425,7 @@ async function openReadingPreview({ chapterId = null, volumeId = null, restorePo
   applyReadingPreferences();
   renderReadingSelectors();
   await loadReadingChapter(target.id, { restorePosition: restorePosition && saved?.chapterId === target.id });
+  if (readingSession !== session || state.work?.id !== workId) return false;
   $("#reader-viewport").focus({ preventScroll: true });
   return true;
 }
@@ -11366,6 +11434,9 @@ function closeReadingPreview({ restoreRoute = true } = {}) {
   const view = $("#reader-view");
   if (view.classList.contains("hidden")) return;
   persistReadingPosition();
+  readingSession += 1;
+  readingDirectoryRequest = null;
+  readingJumpSequence = null;
   readingRequestGate.cancel();
   readingLoading = false;
   if (readingPositionSaveTimer !== null) clearTimeout(readingPositionSaveTimer);
@@ -11377,6 +11448,7 @@ function closeReadingPreview({ restoreRoute = true } = {}) {
   $("#reader-settings").open = false;
   $("#app").inert = false;
   document.body.classList.remove("reader-open");
+  if (state.work && chapterTitleFormatStatus?.workId !== state.work.id) void refreshChapterTitleFormat();
   updateDocumentTitle(state.work);
   const returnRoute = readingReturnRoute ?? (state.work ? { view: "welcome", workId: state.work.id } : { view: "shelf" });
   readingReturnRoute = null;
@@ -23709,8 +23781,13 @@ $("#reader-next").addEventListener("click", () => void navigateReadingChapter(1)
 $("#reader-continue").addEventListener("click", () => void navigateReadingChapter(1, { continueFromBoundary: true }));
 $("#reader-page-previous").addEventListener("click", () => void stepReadingPage(-1));
 $("#reader-page-next").addEventListener("click", () => void stepReadingPage(1));
+$("#reader-settings").addEventListener("toggle", () => {
+  if (!$("#reader-settings").open) return;
+  renderReadingSelectors();
+  void loadReadingDirectory();
+});
 $("#reader-volume").addEventListener("change", (event) => {
-  const first = readingSequence.find((chapter) => chapter.volumeId === event.currentTarget.value);
+  const first = readingJumpSequence?.find((chapter) => chapter.volumeId === event.currentTarget.value);
   if (first) {
     persistReadingPosition();
     void loadReadingChapter(first.id);
