@@ -60,7 +60,7 @@ import { applyImportFileHints, parseNovelText } from "./parser.js";
 import { MAX_CHAPTER_LINE_IDS } from "./chapter-annotation-anchor.js";
 import { chapterTitlePreferences, isChapterNumberTemplate } from "./chapter-title-numbering.js";
 import { aiConversationTaskTypes, attachmentPermissionModules, RECYCLE_BIN_RETENTION_DAYS, Store, versionedEntityTypes, WORK_AGENT_TOOL_IDS } from "./store.js";
-import { composeRoleplayStoredUserContent } from "./roleplay-turn.js";
+import { aiConversationTitleSource, composeRoleplayStoredUserContent } from "./roleplay-turn.js";
 import {
   ROLEPLAY_MEMORY_CATEGORIES,
   ROLEPLAY_MEMORY_CERTAINTY,
@@ -1357,6 +1357,13 @@ function redactAiConversationInlineReferences(content: unknown, permissions: Wor
   });
 }
 
+function redactAiPreview(preview: string, permissions: WorkModulePermissions): string {
+  // 截断的引用无法按完整标签脱敏，省略末尾的残片。
+  const start = preview.lastIndexOf("<ai_reference");
+  const complete = start > preview.lastIndexOf("</ai_reference>") ? preview.slice(0, start) + "…" : preview;
+  return redactAiConversationInlineReferences(complete, permissions);
+}
+
 function redactAiConversationMessage(item: unknown, permissions: WorkModulePermissions): unknown {
   const message = recordValue(item);
   if (!message) return item;
@@ -1411,11 +1418,7 @@ function redactAiConversation(record: Record<string, unknown>, permissions: Work
   const restrictReferences = permissions.prose === "none" || permissions.characters === "none"
     || permissions.settings === "none" || permissions.races === "none" || permissions.organizations === "none";
   if (restrictReferences && typeof result.preview === "string") {
-    const preview = result.preview;
-    // 截断的引用无法按完整标签脱敏，省略末尾的残片。
-    const start = preview.lastIndexOf("<ai_reference");
-    const complete = start > preview.lastIndexOf("</ai_reference>") ? preview.slice(0, start) + "…" : preview;
-    result.preview = redactAiConversationInlineReferences(complete, permissions);
+    result.preview = redactAiPreview(result.preview, permissions);
   }
   if (restrictReferences && Array.isArray(result.messages)) {
     result.messages = result.messages.map((item) => redactAiConversationMessage(item, permissions));
@@ -3863,6 +3866,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   });
   app.get("/api/ai-conversations/:conversationId", (request: Request<{ conversationId: string }>, response) => {
     const view = parse(z.enum(["full", "messages"]), request.query.view ?? "full");
+    const promptIndex = parse(z.literal("1").optional(), request.query.promptIndex);
     const pagination = parsePagination(request.query) ?? (view === "messages" ? { page: 1, limit: 20, offset: 0 } : undefined);
     const focusMessageId = request.query.messageId === undefined
       ? undefined
@@ -3876,6 +3880,12 @@ export function createRuntime(options: RuntimeOptions): Runtime {
       conversation.messagesPage = pageInfo;
     }
     const permissions = requestPermissions(request, String(conversation.workId));
+    if (view === "messages" && promptIndex && permissions.prose !== "none" && request.query.roleplayMemorySourceId === undefined) {
+      conversation.promptIndex = store.listAiPromptPreviews(request.params.conversationId).map(({ id, preview }) => ({
+        id,
+        preview: aiConversationTitleSource(redactAiPreview(preview, permissions))
+      }));
+    }
     data(response, redactAiConversation(conversation, permissions));
   });
   app.get("/api/ai-conversations/:conversationId/title", async (request, response) => {

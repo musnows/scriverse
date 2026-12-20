@@ -3382,6 +3382,7 @@ describe("用户、作品权限与操作者追踪 API", () => {
 
     const ownerView = await owner.agent.get(`/api/ai-conversations/${conversationId}`).expect(403);
     await owner.agent.get(`/api/ai-conversations/${conversationId}?page=1&limit=20&view=messages`).expect(403);
+    await owner.agent.get(`/api/ai-conversations/${conversationId}?view=messages&promptIndex=1`).expect(403);
     expect(ownerView.body.error.code).toBe("AI_CONVERSATION_ACCESS_DENIED");
 
     const collaboratorView = await collaborator.agent.get(`/api/ai-conversations/${conversationId}`).expect(200);
@@ -3414,6 +3415,8 @@ describe("用户、作品权限与操作者追踪 API", () => {
     const history = await collaborator.agent.get(`/api/works/${workId}/ai-conversations?page=1`).expect(200);
     expect(history.body.data.items[0].preview).toContain("机密角色");
     expect(history.body.data.items[0].preview).not.toContain("机密设定");
+    const indexed = await collaborator.agent.get(`/api/ai-conversations/${conversationId}?view=messages&promptIndex=1`).expect(200);
+    expect(indexed.body.data.promptIndex[0].preview).toBe("可读取的对话正文 机密角色 与 （已隐藏引用）");
     for (const message of [characterView.body.data.messages[0], characterView.body.data.messagesPage.items[0]]) {
       expect(message.content).toContain("机密角色");
       expect(message.content).not.toContain("机密设定");
@@ -3557,6 +3560,8 @@ describe("用户、作品权限与操作者追踪 API", () => {
     expect(conversation.body.data.messages[0].content).toBe("（正文读取权限受限）");
     expect(conversation.body.data.messages[0].citations).toEqual([]);
     expect(conversation.body.data.messages[0].metadata).toEqual({ restricted: true });
+    const restrictedIndex = await collaborator.agent.get(`/api/ai-conversations/${conversationId}?view=messages&promptIndex=1`).expect(200);
+    expect(restrictedIndex.body.data).not.toHaveProperty("promptIndex");
     expect(JSON.stringify(conversation.body.data)).not.toContain("TOP_SECRET_");
 
     const exportedConversation = await collaborator.agent.get(`/api/ai-conversations/${conversationId}/export`).expect(200);
