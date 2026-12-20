@@ -3404,6 +3404,23 @@ describe("用户、作品权限与操作者追踪 API", () => {
     const leanView = await collaborator.agent.get(`/api/ai-conversations/${conversationId}?page=1&limit=20&view=messages`).expect(200);
     expect(leanView.body.data.messages).toEqual(pagedView.body.data.messages);
     expect(leanView.body.data.messagesPage).not.toHaveProperty("items");
+
+    const permissions = runtime.auth.workModulePermissions(runtime.auth.getUser(collaborator.user.userId), workId);
+    await owner.agent.patch(`/api/works/${workId}/members/${collaborator.user.userId}`)
+      .set("X-CSRF-Token", owner.csrfToken)
+      .send({ permissions: { ...permissions, characters: "read" } })
+      .expect(200);
+    const characterView = await collaborator.agent.get(`/api/ai-conversations/${conversationId}?page=1`).expect(200);
+    const history = await collaborator.agent.get(`/api/works/${workId}/ai-conversations?page=1`).expect(200);
+    expect(history.body.data.items[0].preview).toContain("机密角色");
+    expect(history.body.data.items[0].preview).not.toContain("机密设定");
+    for (const message of [characterView.body.data.messages[0], characterView.body.data.messagesPage.items[0]]) {
+      expect(message.content).toContain("机密角色");
+      expect(message.content).not.toContain("机密设定");
+      expect(message.metadata).not.toHaveProperty("mentionSettingIds");
+      expect(message.metadata).not.toHaveProperty("mentionRaceIds");
+      expect(message.metadata).not.toHaveProperty("mentionOrganizationIds");
+    }
   });
 
   it("AI 建议与对话按成员正文权限脱敏", async () => {

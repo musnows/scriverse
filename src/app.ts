@@ -1408,11 +1408,20 @@ function redactAiConversation(record: Record<string, unknown>, permissions: Work
       "calculate_time"
     ];
   }
-  if ((permissions.prose === "none" || permissions.characters === "none") && Array.isArray(result.messages)) {
+  const restrictReferences = permissions.prose === "none" || permissions.characters === "none"
+    || permissions.settings === "none" || permissions.races === "none" || permissions.organizations === "none";
+  if (restrictReferences && typeof result.preview === "string") {
+    const preview = result.preview;
+    // 截断的引用无法按完整标签脱敏，省略末尾的残片。
+    const start = preview.lastIndexOf("<ai_reference");
+    const complete = start > preview.lastIndexOf("</ai_reference>") ? preview.slice(0, start) + "…" : preview;
+    result.preview = redactAiConversationInlineReferences(complete, permissions);
+  }
+  if (restrictReferences && Array.isArray(result.messages)) {
     result.messages = result.messages.map((item) => redactAiConversationMessage(item, permissions));
   }
   const messagesPage = recordValue(result.messagesPage);
-  if ((permissions.prose === "none" || permissions.characters === "none") && messagesPage && Array.isArray(messagesPage.items)) {
+  if (restrictReferences && messagesPage && Array.isArray(messagesPage.items)) {
     result.messagesPage = {
       ...messagesPage,
       items: messagesPage.items.map((item) => redactAiConversationMessage(item, permissions))
