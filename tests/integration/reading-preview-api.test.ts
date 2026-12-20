@@ -39,6 +39,18 @@ describe("阅读预览章节接口", () => {
     const details = await Promise.all(created.map((response) => request(runtime.app).get(`/api/chapters/${response.body.data.id}`).expect(200)));
     expect(details.map((response) => response.body.data.content)).toEqual(chapterInputs.map((chapter) => chapter.content));
     expect(details.every((response) => response.body.data.workId === workId)).toBe(true);
+    expect(details[0]!.body.data).not.toHaveProperty("navigation");
+    const another = runtime.store.createWork({ title: "独立作品" });
+    const volume = runtime.store.createVolume(String(another.id), { title: "其他卷" });
+    runtime.store.createChapter(String(another.id), { volumeId: String(volume.id), title: "其他章节" });
+    for (const [index, response] of created.entries()) {
+      const result = await request(runtime.app).get(`/api/chapters/${response.body.data.id}?view=reader`).expect(200);
+      const expected = created.map((item, position) => ({
+        id: item.body.data.id, volumeId: item.body.data.volumeId, title: item.body.data.title,
+        chapterType: "正文", position: position + 1, total: created.length
+      }));
+      expect(result.body.data.navigation).toEqual(expected.slice(Math.max(0, index - 1), index + 2));
+    }
   });
 
   it("沿用正文模块权限限制作品目录和章节内容", async () => {
@@ -90,6 +102,9 @@ describe("阅读预览章节接口", () => {
       expect(hiddenDirectory.body.data.volumes).toEqual([]);
       const forbidden = await request(authRuntime.app).get(`/api/chapters/${fixture.chapter.id}`).set("Cookie", deniedCookie).expect(403);
       expect(forbidden.body.error.code).toBe("WORK_MODULE_READ_DENIED");
+      const deniedReading = await request(authRuntime.app).get(`/api/chapters/${fixture.chapter.id}?view=reader`).set("Cookie", deniedCookie).expect(403);
+      expect(deniedReading.body.error.code).toBe("WORK_MODULE_READ_DENIED");
+      expect(deniedReading.body.data).toBeUndefined();
     } finally {
       await authRuntime.close();
     }

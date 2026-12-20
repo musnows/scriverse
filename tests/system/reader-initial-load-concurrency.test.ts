@@ -15,7 +15,7 @@ describe("阅读深链首屏请求并发", () => {
     expect(initialization).toContain("const earlyReaderWorksRequest = window.__scriverseReaderWorksPrefetch;");
     expect(initialization).toContain("const earlyReaderWorkRequest = window.__scriverseReaderWorkPrefetch;");
     expect(initialization).toContain("earlyReaderChapterRequest?.chapterId === route.chapterId");
-    expect(initialization).toContain('api(`/api/chapters/${encodeURIComponent(route.chapterId)}`)');
+    expect(initialization).toContain('api(`/api/chapters/${encodeURIComponent(route.chapterId)}?view=reader`)');
     expect(initialization).toContain("initialWorkDetail = requestedWorkDetail;");
     expect(initialization).toContain("initialReaderChapterRequest = null;");
   });
@@ -27,11 +27,11 @@ describe("阅读深链首屏请求并发", () => {
     expect(themeInit).toContain('prefetchData("/api/works?page=1&limit=30", "works")');
     expect(themeInit).toContain('prefetchData(`/api/works/${encodeURIComponent(routeWorkId)}?directory=volumes`, "work")');
     expect(themeInit).toContain("window.__scriverseReaderChapterPrefetch = {");
-    expect(themeInit).toContain('prefetchData(`/api/chapters/${encodeURIComponent(routeChapterId)}`, "chapter")');
+    expect(themeInit).toContain('prefetchData(`/api/chapters/${encodeURIComponent(routeChapterId)}?view=reader`, "chapter")');
     expect(themeInit).toContain('.catch((error) => ({ error }))');
   });
 
-  it("复用首屏请求并并行加载全部分卷目录", async () => {
+  it("复用首屏请求并避免预加载所有分卷", async () => {
     const application = await readFile(join(process.cwd(), "src/public/app.js"), "utf8");
     const workLoading = application.slice(
       application.indexOf("async function selectWork(workId, preferredChapterId = null)"),
@@ -43,9 +43,11 @@ describe("阅读深链首屏请求并发", () => {
     );
 
     expect(workLoading).toContain("const prefetchedWork = initialWorkDetail?.id === workId ? initialWorkDetail : null;");
-    expect(workLoading).toContain("const batch = volumeIds.slice(index, index + readingVolumeDirectoryConcurrency);");
-    expect(workLoading).toContain("await Promise.all(batch.map(async (volumeId) => {");
+    expect(workLoading).not.toContain("loadAllVolumeChapters");
+    const opening = application.slice(application.indexOf("async function openReadingPreview("), application.indexOf("function closeReadingPreview("));
+    expect(opening).not.toContain("ensureCompleteDirectory()");
+    expect(opening).not.toContain("await loadReadingDirectory()");
     expect(chapterLoading).toContain("const prefetchedResult = initialRequest ? await initialRequest : null;");
-    expect(chapterLoading).toContain('prefetchedResult?.chapter ?? await api(`/api/chapters/${encodeURIComponent(target.id)}`');
+    expect(chapterLoading).toContain('prefetchedResult?.chapter ?? await api(`/api/chapters/${encodeURIComponent(target.id)}?view=reader`');
   });
 });

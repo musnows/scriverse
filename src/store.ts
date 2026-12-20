@@ -3482,6 +3482,34 @@ export class Store {
     return this.mapChapter(row);
   }
 
+  getReadingChapter(chapterId: string): Record<string, unknown> {
+    const chapter = this.getChapter(chapterId);
+    // 只对索引字段排序，定位后再读取相邻章节标题，避免扫描每章正文。
+    const navigation = this.db.all(
+      `WITH ordered AS MATERIALIZED (
+         SELECT c.id, ROW_NUMBER() OVER (
+           ORDER BY v.sort_order, v.created_at, v.id, c.sort_order, c.created_at, c.id
+         ) AS position, COUNT(*) OVER () AS total
+         FROM chapters c JOIN volumes v ON v.id = c.volume_id AND v.work_id = c.work_id
+         WHERE c.work_id = ? AND c.deleted_at IS NULL AND v.deleted_at IS NULL
+       )
+       SELECT c.id, c.title, c.volume_id, c.chapter_type, neighbor.position, neighbor.total
+       FROM ordered current JOIN ordered neighbor
+         ON neighbor.position BETWEEN current.position - 1 AND current.position + 1
+       JOIN chapters c ON c.id = neighbor.id
+       WHERE current.id = ? ORDER BY neighbor.position`,
+      String(chapter.workId), chapterId
+    ).map((row) => ({
+      id: requiredString(row, "id"),
+      volumeId: requiredString(row, "volume_id"),
+      title: requiredString(row, "title"),
+      chapterType: requiredString(row, "chapter_type"),
+      position: numberValue(row, "position"),
+      total: numberValue(row, "total")
+    }));
+    return { ...chapter, navigation };
+  }
+
   listDeletedChapters(workId: string): Record<string, unknown>[] {
     this.getWork(workId);
     return this.findDeletedChapterRows(workId).map((row) => this.mapDeletedChapter(row));
@@ -9685,6 +9713,17 @@ export class Store {
       conversationId
     ).map((message) => this.mapAiConversationMessage(message));
     return { ...this.mapAiConversation(row), messageCount: messages.length, messages };
+  }
+
+  listAiPromptPreviews(conversationId: string): Array<{ id: string; preview: string }> {
+    return this.db.all(
+      `SELECT id, substr(content, 1, 4096) AS preview FROM ai_conversation_messages
+       WHERE conversation_id = ? AND role = 'user' ORDER BY created_at, rowid`,
+      conversationId
+    ).map((row) => ({
+      id: requiredString(row, "id"),
+      preview: this.aiConversationPreview(requiredString(row, "preview"))
+    }));
   }
 
   getAiConversationPage(conversationId: string, pagination: Pagination, focusMessageId?: string): Record<string, unknown> {

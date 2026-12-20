@@ -46,7 +46,9 @@ describe("沉浸式阅读预览界面", () => {
     expect(page.text).toContain('<option value="auto">跟随工作台</option>');
 
     expect(application.text).toContain('from "/reading-preview.js?v=20260813-reader-theme-v2"');
-    expect(application.text).toContain('api(`/api/chapters/${encodeURIComponent(target.id)}`, { signal: request.signal })');
+    expect(page.text).toContain("feature=reader-navigation-v2");
+    expect(page.text).toContain("theme-init.js?v=20261220-reader-navigation-v2");
+    expect(application.text).toContain('api(`/api/chapters/${encodeURIComponent(target.id)}?view=reader`, { signal: request.signal })');
     expect(application.text).toContain("readingRequestGate.isCurrent(request)");
     expect(application.text).toContain("readingPositionStorageKey(state.work.id)");
     expect(application.text).toContain('localStorage.setItem(READING_PREFERENCES_STORAGE_KEY');
