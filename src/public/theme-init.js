@@ -13,14 +13,14 @@
   const prefetchData = (path, key) => fetch(path, { headers: { Accept: "application/json" }, priority: "high" })
     .then(async (response) => {
       const payload = await response.json().catch(() => null);
-      if (!response.ok) throw new Error(payload?.error?.message ?? "首屏预取失败");
+      if (!response.ok) throw Object.assign(new Error(payload?.error?.message ?? "首屏预取失败"), { status: response.status });
       return { [key]: payload?.data };
     })
     .catch((error) => ({ error }));
   if (routeView === "reader" && routeChapterId && routeChapterId.length <= 200) {
     window.__scriverseReaderChapterPrefetch = {
       chapterId: routeChapterId,
-      request: prefetchData(`/api/chapters/${encodeURIComponent(routeChapterId)}`, "chapter")
+      request: prefetchData(`/api/chapters/${encodeURIComponent(routeChapterId)}?view=reader`, "chapter")
     };
   }
   if (routeView === "reader" && routeWorkId && routeWorkId.length <= 200) {
