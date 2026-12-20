@@ -22,7 +22,7 @@ describe("工作台模块图预加载", () => {
       .map((match) => match[1]);
 
     expect(preloadHrefs).toHaveLength(76);
-    expect(preloadHrefs).toContain("/ai-prompt-navigation.js?v=20261220-prompt-nav-v2");
+    expect(preloadHrefs).toContain("/ai-prompt-navigation.js?v=20261220-prompt-nav-v3");
     expect(preloadHrefs[0]).toContain("/app.js?v=");
     expect(preloadHrefs[0]).toContain("feature=ai-chapter-write-v6");
     expect(preloadHrefs).toContain("/ai-feed-scroll.js?v=20261215-scroll-clamp-v1");

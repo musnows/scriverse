@@ -79,7 +79,7 @@ export function mountAiPromptNavigation(tab, jump) {
         mark.addEventListener("focus", () => showPreview(mark));
         list.append(mark);
       }
-      mark.setAttribute("aria-label", `第 ${index + 1} 条提问：${prompt.preview || "图片消息"}`);
+      mark.setAttribute("aria-label", `#${index + 1} ${prompt.preview || "图片消息"}`);
       mark.onclick = async () => {
         hidePreview();
         pending?.abort();

@@ -6,7 +6,7 @@ import { renderMarkdown } from "/markdown.js?v=20260912-stream-render-v2";
 import { createStreamingMarkdownRenderer } from "/stream-markdown.js?v=20261215-stream-settle-v1";
 import { createAiRenderScheduler } from "/ai-render-scheduler.js?v=20260912-stream-render-v2";
 import { shouldFollowAiFeedAfterScroll } from "/ai-feed-scroll.js?v=20261215-scroll-clamp-v1";
-import { mountAiPromptNavigation } from "/ai-prompt-navigation.js?v=20261220-prompt-nav-v2";
+import { mountAiPromptNavigation } from "/ai-prompt-navigation.js?v=20261220-prompt-nav-v3";
 import { createImWorkspace } from "/im.js?v=20260904-im-judge-outcomes-v106&feature=page-size-20-v1";
 import { findAiMention, listAiMentionOptions, mergeAiReferenceScope } from "/ai-mentions.js?v=20260811-user-message-mentions-v1";
 import { applyAiSkillCommand, findAiSkillCommand, listAiSlashOptions } from "/ai-skill-menu.js?v=20260921-ai-compact-slash-command-v2";

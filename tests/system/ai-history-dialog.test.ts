@@ -50,7 +50,9 @@ describe("AI 对话历史弹窗", () => {
     expect(page.text).toContain("feature=page-size-20-v1");
     expect(page.text).toContain("feature=ai-history-message-transport-v1");
     expect(page.text).toContain("feature=ai-history-render-v2");
-    expect(page.text.match(/feature=ai-prompt-nav-v2/gu)).toHaveLength(3);
+    expect(page.text.match(/feature=ai-prompt-nav-v3/gu)).toHaveLength(2);
+    const navigation = await request(runtime.app).get("/ai-prompt-navigation.js").expect(200);
+    expect(navigation.text).toContain('`#${index + 1} ${prompt.preview || "图片消息"}`');
     expect(application.text).toContain("mountAiPromptNavigation(tab, jumpToAiPrompt)");
     expect(styles.text).toContain(".ai-prompt-marks button[aria-current]");
     expect(page.text).not.toContain('id="ai-history-panel"');
