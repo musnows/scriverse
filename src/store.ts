@@ -9715,6 +9715,17 @@ export class Store {
     return { ...this.mapAiConversation(row), messageCount: messages.length, messages };
   }
 
+  listAiPromptPreviews(conversationId: string): Array<{ id: string; preview: string }> {
+    return this.db.all(
+      `SELECT id, substr(content, 1, 4096) AS preview FROM ai_conversation_messages
+       WHERE conversation_id = ? AND role = 'user' ORDER BY created_at, rowid`,
+      conversationId
+    ).map((row) => ({
+      id: requiredString(row, "id"),
+      preview: this.aiConversationPreview(requiredString(row, "preview"))
+    }));
+  }
+
   getAiConversationPage(conversationId: string, pagination: Pagination, focusMessageId?: string): Record<string, unknown> {
     const row = this.db.get("SELECT * FROM ai_conversations WHERE id = ?", conversationId);
     if (!row) throw notFound("AI 对话");

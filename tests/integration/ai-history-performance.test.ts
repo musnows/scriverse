@@ -116,6 +116,11 @@ describe("超长 AI 历史读取", () => {
     expect(lean.headers["content-encoding"]).toBe("gzip");
     expect(lean.body.data.messagesPage).toEqual({ page: 1, limit: 20, hasMore: true, nextPage: 2 });
     expect(lean.body.data.messages).toHaveLength(20);
+    expect(lean.body.data).not.toHaveProperty("promptIndex");
+    const indexed = await request(runtime.app).get(`/api/ai-conversations/${conversationId}?view=messages&promptIndex=1`).expect(200);
+    expect(indexed.body.data.promptIndex).toEqual(Array.from({ length: 15 }, (_, index) => ({
+      id: `history-performance-${index * 2 + 1}`, preview: content.slice(0, 199) + "…"
+    })));
     expect(lean.body.data.messages[0].content).toBe(`${content}10`);
     const legacy = await request(runtime.app).get(`/api/ai-conversations/${conversationId}?page=1&limit=20`).expect(200);
     expect(legacy.body.data.messagesPage.items).toEqual(lean.body.data.messages);
@@ -128,6 +133,7 @@ describe("超长 AI 历史读取", () => {
     const { runtime, workId } = fixture();
     const conversation = runtime.store.createAiConversation(workId);
     await request(runtime.app).get(`/api/ai-conversations/${String(conversation.id)}?view=unknown`).expect(400);
+    await request(runtime.app).get(`/api/ai-conversations/${String(conversation.id)}?view=messages&promptIndex=1&promptIndex=2`).expect(400);
     await request(runtime.app).get(`/api/ai-conversations/${String(conversation.id)}?view=messages&view=full`).expect(400);
   });
 });

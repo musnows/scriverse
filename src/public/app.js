@@ -6,6 +6,7 @@ import { renderMarkdown } from "/markdown.js?v=20260912-stream-render-v2";
 import { createStreamingMarkdownRenderer } from "/stream-markdown.js?v=20261215-stream-settle-v1";
 import { createAiRenderScheduler } from "/ai-render-scheduler.js?v=20260912-stream-render-v2";
 import { shouldFollowAiFeedAfterScroll } from "/ai-feed-scroll.js?v=20261215-scroll-clamp-v1";
+import { mountAiPromptNavigation } from "/ai-prompt-navigation.js?v=20261220-prompt-nav-v3";
 import { createImWorkspace } from "/im.js?v=20260904-im-judge-outcomes-v106&feature=page-size-20-v1";
 import { findAiMention, listAiMentionOptions, mergeAiReferenceScope } from "/ai-mentions.js?v=20260811-user-message-mentions-v1";
 import { applyAiSkillCommand, findAiSkillCommand, listAiSlashOptions } from "/ai-skill-menu.js?v=20260921-ai-compact-slash-command-v2";
@@ -3493,6 +3494,8 @@ function renderAiChatTabs() {
   renderAiConversationSwitcher();
 }
 
+let disposeAiPromptNavigation = null;
+
 function activateAiChatTab(tabId, { persistCurrent = true, force = false } = {}) {
   const current = activeAiChatTab();
   if (!force && current?.id === tabId) return current;
@@ -3506,6 +3509,8 @@ function activateAiChatTab(tabId, { persistCurrent = true, force = false } = {})
     feed.id = feed === tab.feed ? "ai-feed" : `ai-chat-panel-${feed.dataset.aiTabId}`;
   }
   tab.feed.classList.remove("hidden");
+  disposeAiPromptNavigation?.();
+  disposeAiPromptNavigation = mountAiPromptNavigation(tab, jumpToAiPrompt);
   aiStreamRenders.refresh();
   applyAiChatTabState(tab);
   renderAiChatTabs();
@@ -4660,7 +4665,7 @@ async function reloadAiQuestionConversation(conversationId) {
   if (!conversationId) return null;
   const tab = aiChatTabManager.findByConversation(conversationId);
   if (!tab) return openAiConversation(conversationId);
-  const conversation = await api(`/api/ai-conversations/${encodeURIComponent(conversationId)}?page=1&limit=${aiConversationMessagePageLimit}&view=messages`);
+  const conversation = await api(`/api/ai-conversations/${encodeURIComponent(conversationId)}?page=1&limit=${aiConversationMessagePageLimit}&view=messages&promptIndex=1`);
   if (String(conversation.workId ?? "") !== String(state.work?.id ?? "")) throw new Error("AI 对话不属于当前作品");
   upsertAiConversationSummary(conversation);
   applyConversationToAiChatTab(tab, conversation);
@@ -5386,6 +5391,7 @@ function upsertAiConversationSummary(conversation) {
   const summary = { ...current, ...conversation, ...(lastMessage ? { preview: roleplayUserTurnDisplayText(lastMessage.content) } : {}) };
   delete summary.messages;
   delete summary.messagesPage;
+  delete summary.promptIndex;
   if (!current && loadedAiConversationsWorkId === state.work?.id) {
     loadedAiConversationsWorkId = null;
     aiConversationHistoryPage = { page: 1, limit: aiConversationHistoryPageLimit, hasMore: false, nextPage: null };
@@ -5501,7 +5507,7 @@ async function openAiConversation(conversationId, hideHistory = true, focusMessa
   }
   const navigation = beginAiConversationNavigation("已切换 AI 对话", "切换会话");
   try {
-    const parameters = new URLSearchParams({ page: "1", limit: String(aiConversationMessagePageLimit), view: "messages" });
+    const parameters = new URLSearchParams({ page: "1", limit: String(aiConversationMessagePageLimit), view: "messages", promptIndex: "1" });
     if (focusMessageId) parameters.set("messageId", String(focusMessageId));
     if (roleplayMemorySourceId) parameters.set("roleplayMemorySourceId", String(roleplayMemorySourceId));
     const conversation = await api(`/api/ai-conversations/${conversationId}?${parameters}`, { signal: navigation.signal });
@@ -5538,8 +5544,43 @@ function focusAiConversationMessage(messageId) {
   if (!message) return;
   hydrateAiHistoryMessage(message);
   message.scrollIntoView({ behavior: "smooth", block: "center" });
+  highlightAiMessage(message);
+}
+
+function highlightAiMessage(message) {
   message.classList.add("is-search-target");
   window.setTimeout(() => message.classList.remove("is-search-target"), 1800);
+}
+
+async function jumpToAiPrompt(tab, prompt, signal) {
+  const { feed, conversationId, messageHistoryGeneration } = tab;
+  let message = prompt.message;
+  if (!message) {
+    if (aiRequestManager.hasActive(tab.id)) return toast("请等待当前回复完成后再跨页定位", "warning");
+    const params = new URLSearchParams({
+      view: "messages", limit: String(aiConversationMessagePageLimit), messageId: prompt.id, promptIndex: "1"
+    });
+    try {
+      const conversation = await api(`/api/ai-conversations/${encodeURIComponent(conversationId)}?${params}`, { signal });
+      if (signal.aborted || tab.conversationId !== conversationId || tab.messageHistoryGeneration !== messageHistoryGeneration
+        || tab.workId !== state.work?.id || aiRequestManager.hasActive(tab.id)) return;
+      if (conversation.workId !== tab.workId || conversation.id !== conversationId
+        || !conversation.messages.some((item) => item.role === "user" && item.id === prompt.id)) {
+        throw new Error("找不到对应的提问");
+      }
+      renderAiConversationMessages(tab, conversation);
+      message = feed.querySelector(`[data-message-id="${CSS.escape(prompt.id)}"]`);
+    } catch (error) {
+      if (!signal.aborted) toast(`定位提问失败：${error.message}`, "error");
+      return;
+    }
+  }
+  if (!message) return;
+  aiFeedAutoScrollStates.set(feed, false);
+  hydrateAiHistoryMessage(message);
+  feed.scrollTop += message.getBoundingClientRect().top - feed.getBoundingClientRect().top - 6;
+  aiFeedLastScrollTops.set(feed, feed.scrollTop);
+  highlightAiMessage(message);
 }
 
 function aiConversationMessageHasImages(message) {
@@ -5587,7 +5628,7 @@ async function loadAiConversationMessagePage(tab, page, prepend = false) {
   tab.messagePageLoading = true;
   renderAiConversationMessagePagination(tab);
   try {
-    const conversation = await api(`/api/ai-conversations/${encodeURIComponent(conversationId)}?page=${page}&limit=${aiConversationMessagePageLimit}&view=messages`);
+    const conversation = await api(`/api/ai-conversations/${encodeURIComponent(conversationId)}?page=${page}&limit=${aiConversationMessagePageLimit}&view=messages${prepend ? "" : "&promptIndex=1"}`);
     if (aiChatTabManager.get(tab.id) !== tab || tab.conversationId !== conversationId
       || tab.messageHistoryGeneration !== generation || tab.workId !== state.work?.id
       || aiRequestManager.hasActive(tab.id)) return;
@@ -5626,6 +5667,7 @@ async function loadAiConversationMessagePage(tab, page, prepend = false) {
 }
 
 function renderAiConversationMessages(tab, conversation) {
+  tab.promptIndex = conversation.promptIndex ?? [];
   tab.messageHistoryGeneration = (tab.messageHistoryGeneration ?? 0) + 1;
   tab.messagePageLoading = false;
   tab.messagesPage = conversation.messagesPage ?? null;
@@ -21041,6 +21083,7 @@ function appendMessage(role, text, citations = [], createdAt = null, metadata = 
     message.querySelector(".message-body")?.prepend(scene);
   }
   if (role === "user") {
+    message.dataset.promptPreview = moduleRowPreview(message.querySelector(".message-body").textContent, 120);
     aiMessageMentionContexts.set(message, { metadata, inlineReferences });
     renderAiMessageMentions(message, metadata, inlineReferences);
   }
