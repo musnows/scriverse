@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  Live demo: <a href="https://scriverse.top/">https://scriverse.top/</a>
+  Live demo: <a href="https://scriverse.top/">https://scriverse.top/</a> · <a href="https://socialistic.ai/en/skill/scriverse-ca893a?utm_source=github&utm_medium=readme&utm_campaign=20261213-chinese-novel-gen-skill-authors&utm_content=hyperlink">Try Scriverse online without local setup</a>
 </p>
 
 ## Features
