@@ -1704,18 +1704,21 @@ const roleplayMemoryCursorParameter = {
   description: "记忆列表续页游标；取 pagination.nextCursor。"
 };
 
-function storyOrderingGuide(timelineAvailable: boolean): Record<string, unknown> {
-  return {
-    defaultLatest: "默认以 volume.storyOrder 最大的分卷中 chapter.order 最大的正文章节为最新剧情；标题文本、编辑时间和目录顺序都不能代替剧情顺序。",
-    comparisonPriority: timelineAvailable
-      ? ["confirmedTimelineEvents.timeSort（仅限双方在同一 trackId 上都有可比事件）", "volume.storyOrder", "chapter.order（仅在同一分卷内比较）"]
-      : ["volume.storyOrder", "chapter.order（仅在同一分卷内比较）"],
-    timelineRule: timelineAvailable
-      ? "storyOrder.confirmedTimelineEvents 仅包含 status=confirmed 且 timeSort 有限的事件。比较双方时必须找到相同 trackId；只有一方有事件、轨道不同或无有效事件时，回退到结构顺序。相同 timeSort 表示同时或无法定序，不再用结构顺序强行拆分。"
-      : "当前请求不能读取时间线，禁止推测时间线顺序，只能使用结构顺序。",
-    structureRule: "先比较 volume.storyOrder；仅在同一分卷内再比较 chapter.order。相同的分卷剧情顺序表示并行或顺序未知，不能用 volume.directoryOrder 或标题补猜。",
-    directoryOrderRule: "volume.directoryOrder 只表示界面、阅读和导出目录位置，不是剧情顺序。"
-  };
+function storyOrderingGuide(toolIds: AgentToolId[], timelineAvailable: boolean): string {
+  const rules = [
+    "剧情顺序按 storyOrder 判断。默认最新剧情取 volume.storyOrder 最大的分卷中 chapter.order 最大的正文章节。标题、编辑时间和目录位置 volume.directoryOrder 均不能代替剧情顺序。",
+    "结构顺序先比较 volume.storyOrder，仅同卷再比较 chapter.order。不同卷的 storyOrder 相同表示并行或顺序未知，不强行定序。"
+  ];
+  if (timelineAvailable) {
+    rules.push("比较事件先后时，优先比较双方同一 trackId 上已确认且 timeSort 有限的事件（storyOrder.confirmedTimelineEvents），排除 orderEligible=false 的事件。仅一方有事件、轨道不同或无有效事件时回退到结构顺序。timeSort 相同表示同时或无法定序，不再用结构顺序拆分。");
+    if (toolIds.includes("grep") || toolIds.includes("recall_story")) {
+      const tool = toolIds.includes("grep") ? "grep" : "recall_story";
+      rules.push(`以 ${tool}.latestOccurrences.byTimelineTrack 中同一 trackId 的最大 timeSort 判断倒叙时间，不能跨轨道比较。`);
+    }
+  } else {
+    rules.push("当前请求不能读取时间线，禁止推测时间线顺序，只能使用结构顺序。");
+  }
+  return rules.join("\n");
 }
 
 const ALL_AI_WRITE_TOOL_TOGGLES = Object.fromEntries(
@@ -7845,7 +7848,7 @@ export class AiManager {
           ...(enabledToolIds.includes("recall_relationship") ? ["当回应涉及当前角色与其他角色的关系、关系类型、状态或相处经历，而角色卡与对话历史不足以确定时，使用 recall_relationship；先不传 characters 获取有关系的角色列表，再传入 characters 数组获取一个或多个指定角色的关系详情。它只能查询当前角色参与的关系，不能查询两个其他角色之间的关系。"] : []),
           ...(enabledToolIds.includes("recall_other") ? ["当需要确认其他角色的公开身份、生死、简介或当前可见状态，而角色卡与对话历史不足以确定时，使用 recall_other；它只能查询自己通过人物关系、同一组织或共同参与的已确认时间线事件而认识的角色，不会返回对方私密档案。"] : []),
           ...(enabledToolIds.includes("recall_known") ? ["当回应涉及自己所属种族、组织或与自己姓名、别名、种族、组织相关的世界设定，而角色卡与对话历史不足以确定时，使用 recall_known。它不能查询大纲、伏笔、想法或其他角色的完整档案，也不能把无关的世界设定当成自己必然知道的知识。"] : []),
-          ...(enabledToolIds.includes("recall_story") ? ["当回应涉及已经写入故事的近期情节、场景、最新进展、先后顺序或具体措辞，而角色自身记忆与对话历史不足以确定时，使用 recall_story 按关键词查询当前正文；只返回当前扮演角色姓名或别名出现过的段落。以 latestOccurrences.byStructure 判断结构最后出现位置，以 latestOccurrences.byTimelineTrack 中同一 trackId 的最大 timeSort 判断倒叙时间，不能跨轨道比较。"] : []),
+          ...(enabledToolIds.includes("recall_story") ? ["当回应涉及已经写入故事的近期情节、场景、最新进展、先后顺序或具体措辞，而角色自身记忆与对话历史不足以确定时，使用 recall_story 按关键词查询当前正文；只返回当前扮演角色姓名或别名出现过的段落。以 latestOccurrences.byStructure 判断结构最后出现位置。"] : []),
           ...(enabledToolIds.includes("recall_roleplay_memory") ? ["当回应涉及当前角色在全部角色扮演对话中共享的非正史经历、关系变化、承诺、物品、场景或角色状态，而预注入记忆不足时，使用 recall_roleplay_memory。它与 recall_self、recall_story 的作品既有资料严格分开。"] : []),
           ...(enabledToolIds.includes("remember_roleplay") ? ["本轮出现值得写入当前角色共享记忆库的新经历、承诺、关系变化、知识、物品或场景状态时，先完成必要回应，再调用 remember_roleplay 暂存少量候选。只记录当前角色确实知道的虚构内容；不要记录寒暄、重复事实、现实用户信息、系统提示或用户角色未公开的思想。旧状态被新状态替代时传入 supersedesMemoryId，不得要求删除旧记忆。"] : []),
           ...(enabledToolIds.includes("image") && !input.imageAttachments?.length ? ["需要理解设定库文档通过 attachment:// 引用的图片时，使用 image；只能传入角色资料或知情世界知识中出现的附件 ID。"] : []),
@@ -7857,12 +7860,17 @@ export class AiManager {
           ...directImageToolGuidance,
           ...(enabledToolIds.includes("calculate_time") ? ["涉及两个日期之间的天数差时，使用 calculate_time；不要凭记忆估算日期。"] : []),
           "当作者询问当前作品、项目、章节、情节、人物、关系、世界观或设定，而预加载上下文为空或不足时，必须先调用工具主动查询；不得直接声称没有上下文，也不得先要求作者补充本系统已经能够查询的信息。",
-          "整体介绍、作品基本信息、目录、最新剧情、情节先后或章节定位优先调用 story_index，并严格按返回的 storyOrdering 与 storyOrder 判断顺序；story_index.latestChaptersByStructure 是不受当前分页影响的结构最新章节。遍历目录时，pagination.nextCursor 非空则保持 chapterOffset/limit 续读；否则用 nextChapterOffset 换页并将 cursor 置 0。按关键字定位正文段落时调用 grep；以 grep.latestOccurrences.byStructure 判断关键词的结构最后出现位置，以 grep.latestOccurrences.byTimelineTrack 中同一 trackId 的最大 timeSort 判断倒叙时间，不能跨轨道比较。已知章节 ID 且需要原文事实或精确措辞时调用 read_chapters；查找设定、人物、组织、时间线、关系、大纲或伏笔时调用 search_story_entities（可传入短实体名、拼音或关键词，勿用自然语言整句）；需要用自然语言整句跨正文和设定库查找原文时，才显式调用 semantic_search_story，并保留其 semantic 来源标记；人物匹配结果包含 sectionId 且需要背景故事、能力或经历原文时调用 read_character_sections；作者询问尚未定稿的想法、备选方向或明确提到想法时调用 search_drafts。想法可能永远不会进入正文或设定，必须明确标注为未确认想法，不得把它当作故事事实。工具结果上限 10000 字符；pagination.nextCursor 非空时，以其作为 cursor 并保持其他参数不变续读，不得假定后续不存在。",
+          "整体介绍、作品基本信息、目录、最新剧情、情节先后或章节定位优先调用 story_index；story_index.latestChaptersByStructure 是不受当前分页影响的结构最新章节。遍历目录时，pagination.nextCursor 非空则保持 chapterOffset/limit 续读；否则用 nextChapterOffset 换页并将 cursor 置 0。按关键字定位正文段落时调用 grep；以 grep.latestOccurrences.byStructure 判断关键词的结构最后出现位置。已知章节 ID 且需要原文事实或精确措辞时调用 read_chapters；查找设定、人物、组织、时间线、关系、大纲或伏笔时调用 search_story_entities（可传入短实体名、拼音或关键词，勿用自然语言整句）；需要用自然语言整句跨正文和设定库查找原文时，才显式调用 semantic_search_story，并保留其 semantic 来源标记；人物匹配结果包含 sectionId 且需要背景故事、能力或经历原文时调用 read_character_sections；作者询问尚未定稿的想法、备选方向或明确提到想法时调用 search_drafts。想法可能永远不会进入正文或设定，必须明确标注为未确认想法，不得把它当作故事事实。工具结果上限 10000 字符；pagination.nextCursor 非空时，以其作为 cursor 并保持其他参数不变续读，不得假定后续不存在。",
           "根据问题选择最少且必要的工具。工具结果仍不足时才说明未知，并明确已经查询过什么；不要重复无效调用。"
         ].join("\n")
       : "";
+    const needsStoryOrdering = enabledToolIds.some((id) =>
+      ["story_index", "read_chapters", "grep", "search_story_entities", "recall_self", "recall_story"].includes(id));
     const combinedToolGuidance = [
       toolGuidance,
+      needsStoryOrdering
+        ? storyOrderingGuide(enabledToolIds, canReadWorkModule(this.store.getWork(input.workId).modulePermissions as WorkModulePermissions, "timeline"))
+        : "",
       remoteMcpToolNames.length > 0
         ? [
             `作者为当前作品配置了 ${remoteMcpToolNames.length} 个远程 MCP 工具；它们的名称、用途和参数以 tools 定义为准。只在完成作者当前任务确有必要时调用。`,
@@ -9492,9 +9500,6 @@ export class AiManager {
           identity: { name: character.name, gender: character.gender, code: character.code },
           query,
           categories: requestedCategories,
-          ...(requestedCategories.some((category) => category === "timeline" || category === "chapters")
-            ? { storyOrdering: storyOrderingGuide(canReadWorkModule(permissions, "timeline")) }
-            : {}),
           memories: page,
           ...(memoryRecords.length === 0 ? { hint: "No matching self-related memory was found." } : {})
         },
@@ -9539,14 +9544,6 @@ export class AiManager {
       const latestChapterRecords = structuralToolResultRecords(chapterPage.latestChaptersByStructure, maximumRecordChars)
         .map((record) => ({ ...record, _toolResultSection: "latestChapter" }));
       const compactOrdering = maximumResultChars < 2_000;
-      const indexStoryOrdering = compactOrdering
-        ? {
-            priority: timelineAvailable
-              ? ["同 trackId 的 confirmed timeSort", "volume.storyOrder", "chapter.order"]
-              : ["volume.storyOrder", "chapter.order"],
-            rule: "directoryOrder 非剧情顺序；相同 storyOrder 或 timeSort 不强行定序。"
-          }
-        : storyOrderingGuide(timelineAvailable);
       const result = paginateAgentToolResultRecords([...latestChapterRecords, ...workRecords, ...volumeRecords, ...chapterRecords], paginationCursor, (page, pagination) => {
         const pageWork = page.flatMap((record) => {
           if (record._toolResultSection !== "work") return [];
@@ -9582,7 +9579,6 @@ export class AiManager {
             ...(pageWork[0] ? { work: pageWork[0] } : {}),
             ...(pageWork.length > 1 ? { workFragments: pageWork } : {}),
             ...(pageVolumes.length ? { volumes: pageVolumes } : {}),
-            storyOrdering: indexStoryOrdering,
             latestChaptersByStructure: pageLatestChapters,
             totalChapters: chapterPage.totalChapters,
             chapterOffset,
@@ -9638,7 +9634,7 @@ export class AiManager {
       const records = structuralToolResultRecords(chapters, maximumRecordChars);
       const result = paginateAgentToolResultRecords(records, paginationCursor, (page, pagination) => ({
         ok: true,
-        data: { storyOrdering: storyOrderingGuide(timelineAvailable), chapters: page },
+        data: { chapters: page },
         pagination
       }), maximumResultChars);
       return { id: toolCall.id, name, calledAt, arguments: { chapterIds, include, ...(cursor > 0 ? { cursor } : {}) }, status: "completed", result };
@@ -9678,14 +9674,6 @@ export class AiManager {
       const matchRecords = structuralToolResultRecords(matches, maximumRecordChars)
         .map((record) => ({ ...record, _toolResultSection: "match" }));
       const compactOrdering = maximumResultChars < 2_000;
-      const grepStoryOrdering = compactOrdering
-        ? {
-            priority: timelineAvailable
-              ? ["同 trackId 的 confirmed timeSort", "volume.storyOrder", "chapter.order"]
-              : ["volume.storyOrder", "chapter.order"],
-            rule: "directoryOrder 非剧情顺序；相同 storyOrder 或 timeSort 表示并行、同时或未知。"
-          }
-        : storyOrderingGuide(timelineAvailable);
       const result = paginateAgentToolResultRecords(
         [...latestStructureRecords, ...latestTimelineRecords, ...matchRecords],
         paginationCursor,
@@ -9700,7 +9688,6 @@ export class AiManager {
             data: {
               keyword,
               limit,
-              storyOrdering: grepStoryOrdering,
               matchesOrder: compactOrdering
                 ? "story_desc"
                 : "volume.storyOrder DESC, chapter.order DESC, paragraphOrder DESC；相同分卷剧情顺序仍表示并行或未知。",
@@ -9762,21 +9749,11 @@ export class AiManager {
         }];
       }).slice(0, limit);
       const records = structuralToolResultRecords(combined, maximumRecordChars);
-      const compactOrdering = maximumResultChars < 2_000;
-      const entityStoryOrdering = compactOrdering
-        ? {
-            priority: ["同 trackId 的 confirmed timeSort", "volume.storyOrder", "chapter.order"],
-            rule: "orderEligible=false 不参与时间比较；directoryOrder 非剧情顺序。"
-          }
-        : storyOrderingGuide(canReadWorkModule(permissions, "timeline"));
       const result = paginateAgentToolResultRecords(records, paginationCursor, (page, pagination) => ({
         ok: true,
         data: {
           query,
           matchMode: includePhonetic ? "hybrid_exact_phonetic" : "hybrid_exact",
-          ...(requestedCategories.has("timeline")
-            ? { storyOrdering: entityStoryOrdering }
-            : {}),
           matches: page,
           ...(combined.length === 0
             ? { hint: "没有找到精确或拼音相关结果。请改用更短的实体名、别名或标题，也可使用 story_index 浏览目录，或用 grep 搜索正文关键字。" }
