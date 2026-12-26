@@ -1706,14 +1706,13 @@ const roleplayMemoryCursorParameter = {
 
 function storyOrderingGuide(toolIds: AgentToolId[], timelineAvailable: boolean): string {
   const rules = [
-    "剧情顺序按 storyOrder 判断。默认最新剧情取 volume.storyOrder 最大的分卷中 chapter.order 最大的正文章节。标题、编辑时间和目录位置 volume.directoryOrder 均不能代替剧情顺序。",
-    "结构顺序先比较 volume.storyOrder，仅同卷再比较 chapter.order。不同卷的 storyOrder 相同表示并行或顺序未知，不强行定序。"
+    "按 storyOrder 判断剧情先后：先比 volume.storyOrder，仅同卷再比 chapter.order。默认最新剧情取分卷剧情顺序最大且卷内章序最大的正文章节。异卷同序表示并行或未知，勿按 volume.directoryOrder、标题或编辑时间推断。"
   ];
   if (timelineAvailable) {
-    rules.push("比较事件先后时，优先比较双方同一 trackId 上已确认且 timeSort 有限的事件（storyOrder.confirmedTimelineEvents），排除 orderEligible=false 的事件。仅一方有事件、轨道不同或无有效事件时回退到结构顺序。timeSort 相同表示同时或无法定序，不再用结构顺序拆分。");
-    if (toolIds.includes("grep") || toolIds.includes("recall_story")) {
-      const tool = toolIds.includes("grep") ? "grep" : "recall_story";
-      rules.push(`以 ${tool}.latestOccurrences.byTimelineTrack 中同一 trackId 的最大 timeSort 判断倒叙时间，不能跨轨道比较。`);
+    rules.push("事件优先比较同一 trackId 下双方已确认的有限 timeSort（storyOrder.confirmedTimelineEvents），排除 orderEligible=false。缺少同轨可比事件才回退到结构顺序，时间相同不强行定序。");
+    const searchTool = toolIds.find((id) => id === "grep" || id === "recall_story");
+    if (searchTool) {
+      rules.push(`倒叙看 ${searchTool}.latestOccurrences.byTimelineTrack 各轨最大 timeSort，禁止跨轨比较。`);
     }
   } else {
     rules.push("当前请求不能读取时间线，禁止推测时间线顺序，只能使用结构顺序。");
@@ -7860,8 +7859,9 @@ export class AiManager {
           ...directImageToolGuidance,
           ...(enabledToolIds.includes("calculate_time") ? ["涉及两个日期之间的天数差时，使用 calculate_time；不要凭记忆估算日期。"] : []),
           "当作者询问当前作品、项目、章节、情节、人物、关系、世界观或设定，而预加载上下文为空或不足时，必须先调用工具主动查询；不得直接声称没有上下文，也不得先要求作者补充本系统已经能够查询的信息。",
-          "整体介绍、作品基本信息、目录、最新剧情、情节先后或章节定位优先调用 story_index；story_index.latestChaptersByStructure 是不受当前分页影响的结构最新章节。遍历目录时，pagination.nextCursor 非空则保持 chapterOffset/limit 续读；否则用 nextChapterOffset 换页并将 cursor 置 0。按关键字定位正文段落时调用 grep；以 grep.latestOccurrences.byStructure 判断关键词的结构最后出现位置。已知章节 ID 且需要原文事实或精确措辞时调用 read_chapters；查找设定、人物、组织、时间线、关系、大纲或伏笔时调用 search_story_entities（可传入短实体名、拼音或关键词，勿用自然语言整句）；需要用自然语言整句跨正文和设定库查找原文时，才显式调用 semantic_search_story，并保留其 semantic 来源标记；人物匹配结果包含 sectionId 且需要背景故事、能力或经历原文时调用 read_character_sections；作者询问尚未定稿的想法、备选方向或明确提到想法时调用 search_drafts。想法可能永远不会进入正文或设定，必须明确标注为未确认想法，不得把它当作故事事实。工具结果上限 10000 字符；pagination.nextCursor 非空时，以其作为 cursor 并保持其他参数不变续读，不得假定后续不存在。",
-          "根据问题选择最少且必要的工具。工具结果仍不足时才说明未知，并明确已经查询过什么；不要重复无效调用。"
+          "整体介绍、作品基本信息、目录、最新剧情、情节先后或章节定位优先调用 story_index。latestChaptersByStructure 是不受当前分页影响的结构最新章节。目录分片续读保持 chapterOffset/limit，分片读完用 nextChapterOffset 换页并将 cursor 置 0。",
+          "按关键词查正文用 grep，结构上最后出现的位置看 grep.latestOccurrences.byStructure。已知章节 ID 取原文用 read_chapters。查设定库用 search_story_entities（短实体名、拼音或关键词，勿用整句），凭 sectionId 用 read_character_sections 取角色档案原文。仅在用自然语言整句跨正文和设定库检索时调用 semantic_search_story，保留 semantic 来源标记。作者提及想法或备选方案时查 search_drafts，必须明确标注为未确认想法，不得把它当作故事事实。",
+          "工具结果上限 10000 字符，pagination.nextCursor 非空时用作 cursor，其他参数不变，勿遗漏后页。只用必要工具，勿重复无效调用；仍无法确定时说明已查范围。"
         ].join("\n")
       : "";
     const needsStoryOrdering = enabledToolIds.some((id) =>
