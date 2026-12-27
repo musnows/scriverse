@@ -1977,7 +1977,7 @@ describe("AI 供应商、模型与建议 API", () => {
       }
       const toolMessage = body.messages.find((message) => message.role === "tool");
       expect(toolMessage?.content).toContain("第一章");
-      expect(toolMessage?.content).toContain('"storyOrdering"');
+      expect(toolMessage?.content).not.toContain('"storyOrdering"');
       expect(toolMessage?.content).toContain('"storyOrder"');
       return new Response(JSON.stringify({ choices: [{ message: { content: "已根据章节目录回答。" } }] }), { status: 200, headers: { "Content-Type": "application/json" } });
     });
@@ -2130,9 +2130,10 @@ describe("AI 供应商、模型与建议 API", () => {
       function: { name: "search_story_entities", arguments: { query: "港口密钥", categories: ["timeline"] } }
     }, 1_000);
     expect(JSON.stringify(smallBudgetExecution.result).length).toBeLessThanOrEqual(1_000);
+    expect(smallBudgetExecution.result).not.toHaveProperty("data.storyOrdering");
     expect(smallBudgetExecution.result).toMatchObject({
       ok: true,
-      data: { storyOrdering: expect.any(Object), matches: expect.any(Array) },
+      data: { matches: expect.any(Array) },
       pagination: { maxChars: 1_000 }
     });
     const { providerId, modelId } = await configureAi();
@@ -2167,10 +2168,10 @@ describe("AI 供应商、模型与建议 API", () => {
       modelId
     }).expect(201);
 
+    expect(observedToolResult).not.toHaveProperty("data.storyOrdering");
     expect(observedToolResult).toMatchObject({
       ok: true,
       data: {
-        storyOrdering: expect.any(Object),
         matches: [expect.objectContaining({
           id: event.body.data.id,
           sourceType: "timeline-event",
@@ -2231,17 +2232,17 @@ describe("AI 供应商、模型与建议 API", () => {
       }
       const results = new Map(body.messages.filter((message) => message.role === "tool").map((message) => [message.tool_call_id, JSON.parse(message.content ?? "{}") as Record<string, unknown>]));
       expect(results.size).toBe(calls.length);
+      for (const result of results.values()) expect(result).not.toHaveProperty("data.storyOrdering");
       expect(results.get("index-default")).toMatchObject({
         ok: true,
         data: {
           chapterOffset: 0,
           totalChapters: 1,
-          storyOrdering: expect.any(Object),
           latestChaptersByStructure: [{ id: chapterId, storyOrder: { chapter: { isLatestByStructure: true } } }]
         }
       });
       expect(results.get("index-page")).toMatchObject({ ok: true, data: { chapters: [{ title: "第一章", storyOrder: { volume: { storyOrder: 0 }, chapter: { order: 0 } } }] } });
-      expect(results.get("chapter-summary")).toMatchObject({ ok: true, data: { storyOrdering: expect.any(Object), chapters: [{ chapterId, summary: "", storyOrder: { volume: { storyOrder: 0 }, chapter: { order: 0 } } }] } });
+      expect(results.get("chapter-summary")).toMatchObject({ ok: true, data: { chapters: [{ chapterId, summary: "", storyOrder: { volume: { storyOrder: 0 }, chapter: { order: 0 } } }] } });
       expect(results.get("chapter-summary")).not.toHaveProperty("data.chapters.0.content");
       expect(results.get("chapter-content")).toMatchObject({ ok: true, data: { chapters: [{ chapterId, content: "林舟启动了飞船。" }] } });
       expect(results.get("chapter-content")).not.toHaveProperty("data.chapters.0.summary");
@@ -2251,7 +2252,6 @@ describe("AI 供应商、模型与建议 API", () => {
         data: {
           keyword: "林舟",
           limit: 20,
-          storyOrdering: expect.any(Object),
           latestOccurrences: {
             byStructure: [{ chapterId, paragraphOrder: 0 }]
           },
@@ -2414,6 +2414,10 @@ describe("AI 供应商、模型与建议 API", () => {
         compactRequestCount += 1;
         return new Response(JSON.stringify({ choices: [{ message: { content: "已压缩先前分页正文，仍需继续读取剩余游标。" } }] }), { status: 200 });
       }
+      const systemPrompt = body.messages.find((message) => message.role === "system")?.content ?? "";
+      expect(systemPrompt.match(/storyOrder\.confirmedTimelineEvents/gu)).toHaveLength(1);
+      expect(systemPrompt).toContain("volume.storyOrder");
+      expect(systemPrompt).not.toContain("storyOrdering");
       maxTokens.push(body.max_tokens);
       if (completionCount === 1) {
         return new Response(JSON.stringify({ choices: [{ message: { content: null, tool_calls: [{
@@ -2428,6 +2432,7 @@ describe("AI 供应商、模型与建议 API", () => {
         pagination: { cursor: number; nextCursor: number | null; maxChars: number };
       };
       expect((latest?.content ?? "").length).toBeLessThanOrEqual(10_000);
+      expect(result.data).not.toHaveProperty("storyOrdering");
       expect(result.pagination.maxChars).toBeGreaterThan(0);
       expect(result.pagination.maxChars).toBeLessThanOrEqual(10_000);
       expect(result.data.chapters.every((chapter) => chapter._fragment)).toBe(true);
@@ -3027,6 +3032,7 @@ describe("AI 供应商、模型与建议 API", () => {
       expect(systemPrompt).not.toContain("<extra_system_prompt>");
       expect(systemPrompt).not.toContain("<current_time>");
       expect(systemPrompt).toContain("使用 calculate_time");
+      expect(systemPrompt.match(/storyOrder\.confirmedTimelineEvents/gu)).toHaveLength(1);
       expect(systemPrompt).toContain("使用 recall_story 按关键词查询当前正文");
       expect(systemPrompt).toContain("只返回当前扮演角色姓名或别名出现过的段落");
       expect(systemPrompt).toContain("使用 recall_other");
@@ -3097,7 +3103,7 @@ describe("AI 供应商、模型与建议 API", () => {
         expect(toolMessages[0]).toContain("第一次看见星舰");
         expect(toolMessages[0]).toContain("林舟启动了飞船");
         expect(toolMessages[0]).toContain('"chapterType":"正文"');
-        expect(toolMessages[0]).toContain('"storyOrdering"');
+        expect(toolMessages[0]).not.toContain('"storyOrdering"');
         expect(toolMessages[0]).toContain('"timeSort":12');
         expect(toolMessages[0]).not.toContain("其他角色的私密档案");
         expect(toolMessages[0]).not.toContain("只有自己知道的密钥");
@@ -3124,7 +3130,7 @@ describe("AI 供应商、模型与建议 API", () => {
         expect(toolMessages[3]).not.toContain("深海禁术");
         expect(toolMessages[4]).toContain("林舟启动了飞船");
         expect(toolMessages[4]).toContain('"chapterType":"正文"');
-        expect(toolMessages[4]).toContain('"storyOrdering"');
+        expect(toolMessages[4]).not.toContain('"storyOrdering"');
         expect(toolMessages[4]).toContain('"storyOrder"');
         expect(toolMessages[4]).toContain('"latestOccurrences"');
         expect(toolMessages[4]).not.toContain("顾潮独自藏起了只有自己知道的密钥");

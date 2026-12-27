@@ -3224,8 +3224,13 @@ describe("用户、作品权限与操作者追踪 API", () => {
 
     const internalAi = runtime.ai as unknown as {
       enabledAgentToolIds: (candidateWorkId: string, taskType: "chat") => string[];
+      buildMessages: (input: { workId: string; taskType: "chat"; instruction: string }, context: string) => Array<{ content: string }>;
       executeAgentTool: (candidateWorkId: string, toolCall: Record<string, unknown>) => Promise<Record<string, unknown>>;
     };
+    const systemPrompt = () => runWithRequestActor(
+      { ...collaborator.user, authentication: "session" },
+      () => internalAi.buildMessages({ workId, taskType: "chat", instruction: "查询最新剧情" }, "")[0]?.content
+    );
     const result = await runWithRequestActor({ ...collaborator.user, authentication: "session" }, async () => ({
       enabledTools: internalAi.enabledAgentToolIds(workId, "chat"),
       execution: await internalAi.executeAgentTool(workId, {
@@ -3239,6 +3244,7 @@ describe("用户、作品权限与操作者追踪 API", () => {
     }));
 
     expect(result.enabledTools).toEqual([]);
+    expect(systemPrompt()).not.toContain("volume.storyOrder");
     expect(result.execution).toMatchObject({
       status: "failed",
       result: { ok: false, error: { code: "TOOL_NOT_AVAILABLE" } }
@@ -3258,6 +3264,12 @@ describe("用户、作品权限与操作者追踪 API", () => {
       })
     );
     expect(structureOnly).toMatchObject({ status: "completed", result: { ok: true } });
+    const restrictedPrompt = systemPrompt();
+    expect(restrictedPrompt).toContain("volume.storyOrder");
+    expect(restrictedPrompt).toContain("只能使用结构顺序");
+    expect(restrictedPrompt).not.toContain("confirmedTimelineEvents");
+    expect(restrictedPrompt).not.toContain("byTimelineTrack");
+    expect(structureOnly).not.toHaveProperty("result.data.storyOrdering");
     expect(JSON.stringify(structureOnly)).toContain('"storyOrder"');
     expect(JSON.stringify(structureOnly)).not.toContain("TOP_SECRET_TIMELINE_TOOL");
     expect(JSON.stringify(structureOnly)).not.toContain("confirmedTimelineEvents");

@@ -335,7 +335,7 @@ let readingReturnRoute = null;
 let readingPreviousFocus = null;
 let readingPositionSaveTimer = null;
 let readingResizeFrame = null;
-const volumeChapterPageSize = 20;
+const volumeChapterPageSize = 30;
 
 let timelineMultiSelectEnabled = false;
 let timelineActiveTrackId = null;

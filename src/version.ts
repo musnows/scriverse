@@ -1,4 +1,4 @@
-export const APP_VERSION = "1.2.5";
+export const APP_VERSION = "1.2.6";
 
 export const SCRIVERSE_BETA_COMMIT_ENV = "SCRIVERSE_BETA_COMMIT";
 
