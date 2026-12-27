@@ -33,29 +33,30 @@ function fixture() {
 }
 
 describe("目录性能与异步边界", () => {
-  it("展开只取一页，显式加载下一页保留已选章节并支持失败重试", async () => {
-    const chapter = { id: "last", sortOrder: 20, versionNo: 2 };
-    const volume = { id: "v", chapters: [chapter], chapterCount: 21 };
-    const items = Array.from({ length: 20 }, (_, sortOrder) => ({ id: String(sortOrder), sortOrder, versionNo: 1 }));
+  it("目录每页请求 30 章，显式加载下一页保留已选章节并支持失败重试", async () => {
+    const chapter = { id: "last", sortOrder: 30, versionNo: 2 };
+    const volume = { id: "v", chapters: [chapter], chapterCount: 31 };
+    const items = Array.from({ length: 30 }, (_, sortOrder) => ({ id: String(sortOrder), sortOrder, versionNo: 1 }));
     const apiPage = vi.fn().mockResolvedValueOnce({ items, nextPage: 2 })
       .mockRejectedValueOnce(new Error("Disconnected"))
       .mockResolvedValueOnce({ items: [{ ...chapter, versionNo: 1 }], nextPage: null });
     const context = {
       state: { work: { id: "work", volumes: [volume] } },
-      volumeChapterPageSize: 20, workDirectoryRevision: 0, workScopedUiGeneration: 1,
+      workDirectoryRevision: 0, workScopedUiGeneration: 1,
       volumeChapterRequests: new Map(), volumeChapterLoadingIds: new Set(), loadedVolumeChapterIds: new Set(),
       apiPage, renderTree: vi.fn(), toast: vi.fn()
     };
-    const load = runInNewContext(`${sourceBetween("async function loadVolumeChapters(", "\nfunction hasCompleteDirectory(")}\nloadVolumeChapters`, context) as
+    const pageSizeDeclaration = sourceBetween("const volumeChapterPageSize =", "\n");
+    const load = runInNewContext(`${pageSizeDeclaration}\n${sourceBetween("async function loadVolumeChapters(", "\nfunction hasCompleteDirectory(")}\nloadVolumeChapters`, context) as
       (id: string, options?: { more: boolean }) => Promise<void>;
     await Promise.all([load("v"), load("v")]);
     await load("v");
-    expect(apiPage).toHaveBeenCalledExactlyOnceWith("/api/volumes/v/chapters", 1, 20);
+    expect(apiPage).toHaveBeenCalledExactlyOnceWith("/api/volumes/v/chapters", 1, 30);
     await load("v", { more: true });
     expect(context.toast).toHaveBeenCalledOnce();
     await load("v", { more: true });
     await load("v", { more: true });
-    expect(apiPage.mock.calls.map(call => call[1])).toEqual([1, 2, 2]);
+    expect(apiPage.mock.calls.map(call => call.slice(1))).toEqual([[1, 30], [2, 30], [2, 30]]);
     expect(volume.chapters).toEqual([...items, chapter]);
     expect(context.loadedVolumeChapterIds.has("v")).toBe(true);
   });
