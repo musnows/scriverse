@@ -17,7 +17,7 @@ describe("作品工作台按需加载", () => {
     expect(selectWorkSource).not.toContain('setSaveState("就绪")');
     expect(selectWorkSource).not.toContain("loadAllVolumeChapters");
     expect(selectWorkSource).not.toContain("loadVolumeChapters(");
-    expect(await readFile("src/public/index.html", "utf8")).toContain("feature=directory-on-demand-v2");
+    expect(await readFile("src/public/index.html", "utf8")).toContain("feature=directory-on-demand-v3");
     expect(selectWorkSource).not.toContain("await selectChapter(targetChapter.id)");
     expect(selectWorkSource).not.toContain("await loadModels()");
     expect(selectWorkSource).not.toContain("await loadAiReferences()");
