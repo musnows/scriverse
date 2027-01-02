@@ -2158,7 +2158,6 @@ let chapterLineDrag = null;
 let chapterWhitespaceVisible = true;
 let chapterAutoSaveTimer = null;
 let chapterSaveInFlight = null;
-let chapterSaveGuardInFlight = null;
 let lastSavedChapterSnapshot = null;
 let chapterDraftLineIdState = null;
 let chapterBeforeInputState = null;
@@ -8175,24 +8174,24 @@ async function persistChapter({ automatic = false } = {}) {
     if (!automatic) toast("请先选择章节", "error");
     return null;
   }
+  const chapterId = state.chapter.id;
   cancelChapterAutoSave();
   if (automatic) {
     await refreshPresence();
-    if (collaborationAutoSaveDisabled) {
-      setSaveState("多人协作，自动保存已关闭", true);
-      return null;
-    }
   }
-  if (chapterSaveInFlight) {
-    await chapterSaveInFlight;
-    const pendingDraft = chapterDraftSnapshot();
-    if (!sameChapterSnapshot(pendingDraft, lastSavedChapterSnapshot)) return persistChapter({ automatic });
-    return state.chapter;
+  // 等待完整保存流程，避免在评论和伏笔刷新期间反复等待已完成的写入请求。
+  const queued = chapterSaveInFlight?.chapterId === chapterId;
+  while (chapterSaveInFlight) {
+    const pending = chapterSaveInFlight;
+    const saved = await pending.promise;
+    if (!saved && pending.chapterId === chapterId) return null;
   }
-  if (chapterSaveGuardInFlight) {
-    await chapterSaveGuardInFlight;
-    return persistChapter({ automatic });
+  if (state.chapter?.id !== chapterId || chapterEditorReadOnly || !canEditProse()) return null;
+  if (automatic && collaborationAutoSaveDisabled) {
+    setSaveState("多人协作，自动保存已关闭", true);
+    return null;
   }
+  if (queued) cancelChapterAutoSave();
   const draft = chapterDraftSnapshot();
   if (!draft?.title) {
     setSaveState("标题不能为空", true);
@@ -8201,13 +8200,19 @@ async function persistChapter({ automatic = false } = {}) {
   }
   if (sameChapterSnapshot(draft, lastSavedChapterSnapshot)) {
     setSaveState(automatic ? "已自动保存" : collaborationAutoSaveDisabled ? "已保存 · 自动保存已关闭" : "已保存");
-    if (!automatic) await loadChapterForeshadowReminders();
+    if (!automatic && !queued) await loadChapterForeshadowReminders();
     return state.chapter;
   }
-  const saveGuard = confirmConcurrentSave();
-  chapterSaveGuardInFlight = saveGuard;
-  const confirmed = await saveGuard;
-  if (chapterSaveGuardInFlight === saveGuard) chapterSaveGuardInFlight = null;
+  const promise = saveChapterDraft(draft, automatic).finally(() => {
+    chapterSaveInFlight = null;
+  });
+  chapterSaveInFlight = { chapterId, promise };
+  return promise;
+}
+
+async function saveChapterDraft(draft, automatic) {
+  const confirmed = await confirmConcurrentSave();
+  if (state.chapter?.id !== draft.chapterId || chapterEditorReadOnly || !canEditProse()) return null;
   if (!confirmed) {
     setSaveState("检测到同页协作，未保存", true);
     return null;
@@ -8218,7 +8223,6 @@ async function persistChapter({ automatic = false } = {}) {
     method: "PATCH",
     body: { title: draft.title, content: draft.content, lineIds: draft.lineIds, source: automatic ? "auto" : "manual" }
   });
-  chapterSaveInFlight = request;
   try {
     const saved = await request;
     if (state.work?.id !== workId || state.chapter?.id !== draft.chapterId) return saved;
@@ -8237,6 +8241,7 @@ async function persistChapter({ automatic = false } = {}) {
     } catch (error) {
       toast("正文评论位置已更新，但评论数量刷新失败，请稍后重试", "error");
     }
+    if (state.work?.id !== workId || state.chapter?.id !== draft.chapterId) return saved;
     const currentDraft = chapterDraftSnapshot();
     if (sameChapterSnapshot(currentDraft, draft)) {
       setSaveState(automatic ? "已自动保存" : collaborationAutoSaveDisabled ? "已保存 · 自动保存已关闭" : "已保存");
@@ -8244,13 +8249,11 @@ async function persistChapter({ automatic = false } = {}) {
       scheduleChapterAutoSave(250);
     }
     await loadChapterForeshadowReminders();
-    return state.chapter;
+    return saved;
   } catch (error) {
     if (state.chapter?.id === draft.chapterId) setSaveState("自动保存失败", true);
     toast(error.message, "error");
     return null;
-  } finally {
-    if (chapterSaveInFlight === request) chapterSaveInFlight = null;
   }
 }
 
@@ -23216,7 +23219,7 @@ async function applyEditedChapterTitleNumber() {
   if (!state.chapter || !canEditProse() || chapterEditorReadOnly) return;
   const preference = currentChapterTitlePreference();
   if (preference === "off") return;
-  if (chapterSaveInFlight) await chapterSaveInFlight;
+  if (chapterSaveInFlight) await chapterSaveInFlight.promise;
   if (!state.chapter || chapterEditorReadOnly) return;
   const title = $("#chapter-title").value.trim();
   const titleAtFocus = chapterTitleOnFocus;

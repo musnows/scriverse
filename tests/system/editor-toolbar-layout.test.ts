@@ -39,6 +39,7 @@ describe("编辑器工具栏布局", () => {
     expect(page.text).toContain('&feature=stable-line-ids-v1');
     expect(page.text).toContain('&feature=live-annotation-anchors-v1');
     expect(page.text).toContain('&feature=chapter-save-shortcut-v2');
+    expect(page.text).toContain('&feature=chapter-save-queue-v1');
     expect(page.text).toContain('&feature=chapter-word-count-consistency-v1');
     expect(page.text).toMatch(/styles\.css\?[^"\n]*feature=markdown-word-count-five-digit-v2/u);
     expect(page.text).toMatch(/styles\.css\?[^"\n]*feature=annotation-marker-offset-v1/u);
